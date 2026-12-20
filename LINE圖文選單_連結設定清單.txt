@@ -1,0 +1,27 @@
+LINE 圖文選單 6 格連結設定清單（保齡球比賽 RWD 網頁）
+======================================================
+使用方式：在 LINE 官方帳號後台「圖文選單」每格動作選「連結」，貼上對應網址。
+正式網址：https://tim11300.github.io/bowling-line-rwd/
+
+格位（3欄 x 2列）與連結：
+1. 球員名單（左上）    https://tim11300.github.io/bowling-line-rwd/?view=players
+2. 贊助名單（中上）    https://tim11300.github.io/bowling-line-rwd/?view=sponsors
+3. 摸彩兌獎（右上）    https://tim11300.github.io/bowling-line-rwd/?view=raffle
+4. 工作人員名單（左下）https://tim11300.github.io/bowling-line-rwd/?view=staff
+5. 節目表（中下）      https://tim11300.github.io/bowling-line-rwd/?view=program
+6. 注意事項（右下）    https://tim11300.github.io/bowling-line-rwd/?view=notice
+
+點擊區域座標（X, Y, 寬, 高，圖片 2500x1686）：
+1. 球員名單     X=0,    Y=0,   寬=833, 高=843
+2. 贊助名單     X=833,  Y=0,   寬=833, 高=843
+3. 摸彩兌獎     X=1666, Y=0,   寬=834, 高=843
+4. 工作人員名單 X=0,    Y=843, 寬=833, 高=843
+5. 節目表       X=833,  Y=843, 寬=833, 高=843
+6. 注意事項     X=1666, Y=843, 寬=834, 高=843
+
+上線前檢查：
+□ 試算表已用 300A2.office@gmail.com 建立，Apps Script 已部署，API 網址測試有回傳 JSON
+□ assets/config.js 的 API_URL 已填入部署網址
+□ GitHub Pages 已開啟，手機瀏覽器可打開網頁，球員搜尋正常
+□ LINE 後台 6 格連結已填，手機 LINE 實測每一格
+□ 試算表維持私人分享（不要公開），生日欄位不外流
