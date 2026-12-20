@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>保齡球比賽</title>
+<meta name="description" content="保齡球比賽球員名單、贊助名單、摸彩兌獎、工作人員名單、節目表與注意事項">
+<meta name="theme-color" content="#8f1116">
+<link rel="icon" href="assets/avatar.jpg">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="header-inner">
+    <img class="avatar" src="assets/avatar.jpg" alt="保齡球比賽頭貼">
+    <div class="header-text">
+      <h1 id="event-title">保齡球比賽</h1>
+      <p class="header-meta"><span id="event-date"></span><span id="event-place"></span></p>
+    </div>
+  </div>
+  <div id="announcement" class="announcement" hidden></div>
+  <div id="demo-badge" class="demo-badge" hidden>示範資料預覽中：尚未連接 Google 試算表（設定方式見 README）</div>
+</header>
+
+<nav class="main-nav" aria-label="主要選單">
+  <a href="?view=home" data-view="home">首頁</a>
+  <a href="?view=players" data-view="players">球員名單</a>
+  <a href="?view=sponsors" data-view="sponsors">贊助名單</a>
+  <a href="?view=raffle" data-view="raffle">摸彩兌獎</a>
+  <a href="?view=staff" data-view="staff">工作人員名單</a>
+  <a href="?view=program" data-view="program">節目表</a>
+  <a href="?view=notice" data-view="notice">注意事項</a>
+</nav>
+
+<main id="app" class="app" aria-live="polite">
+  <div class="loading">資料載入中…</div>
+</main>
+
+<footer class="site-footer">
+  <p>資料來源：Google 試算表（主辦單位維護）</p>
+  <p id="updated-at"></p>
+</footer>
+
+<script src="assets/config.js"></script>
+<script src="assets/demo-data.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
