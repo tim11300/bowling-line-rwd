@@ -7,7 +7,7 @@
 // ============================================================
 window.BOWLING_CONFIG = {
   // 例：'https://script.google.com/macros/s/AKfycb.../exec'
-  API_URL: '',
+  API_URL: 'https://script.google.com/macros/s/AKfycbylmIGWnojCpMQneDG1oFUgt7tX90H6-kIrCY72hr56wkzYGyPy4fcQud3eljGBSNZc/exec',
 
   // 例：'1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'
   SHEET_ID: '',
