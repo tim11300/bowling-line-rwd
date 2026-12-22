@@ -83,7 +83,7 @@ function headerBand(title, sub) {
   const contents = [
     { type: 'text', text: title, color: '#FFFFFF', weight: 'bold', size: 'lg', wrap: true }
   ];
-  if (sub) contents.push({ type: 'text', text: sub, color: '#FFE9A8', size: 'xs', wrap: true });
+  if (sub) contents.push({ type: 'text', text: sub, color: '#FFE9A8', size: 'xs', wrap: true, weight: 'normal' });
   return {
     type: 'box', layout: 'vertical', backgroundColor: RED, paddingAll: '14px',
     contents
