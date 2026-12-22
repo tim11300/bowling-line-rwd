@@ -1,0 +1,537 @@
+/**
+ * 保齡球比賽 LINE Bot「小瓶子」— Flex 圖卡輪播版（Cloudflare Worker Webhook）
+ *
+ * 顯示方式：全部用 Flex Message 輪播圖卡（carousel），不跳網站。
+ *   圖文選單 6 格改為「文字」動作：球員名單／贊助名單／摸彩兌獎／
+ *   工作人員名單／節目表／注意事項，點下去 Bot 直接回輪播圖卡。
+ *
+ * 架構分工（重要）：
+ *   - GitHub：只放程式（本檔、網站前端、Apps Script 程式），不放祕密
+ *   - 本 Worker：真正的伺服器，接收 LINE 的 HTTPS POST、驗證簽章、回 200、回覆 Flex
+ *   - Google 試算表（300a2.office@gmail.com）：資料庫，經既有 Apps Script
+ *     GET API 讀取（白名單欄位，生日/年齡永不外送）
+ *   - 祕密：LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN 只存 Worker Secrets，
+ *     絕對不要寫進程式、wrangler 設定或 GitHub repo（公開 repo 全世界都看得到）
+ *
+ * 非祕密設定（wrangler.jsonc 的 vars 或 Dashboard Variables）：
+ *   SHEET_API_URL、SITE_URL
+ *
+ * Flex 限制（已在程式內處理）：
+ *   - carousel 最多 12 張 bubble → 超過自動分頁，最後一張是「下一頁」卡
+ *   - 一次回覆最多 5 則訊息 → 介紹文字 1 則 + 輪播 1 則
+ *   - 試算表裡的範例列（含「範例」「請填寫」等字樣）不顯示，
+ *     正式內容填入前該類別顯示「尚未公布」卡；試算表資料本身不更動
+ */
+
+const RED = '#C8102E';
+const DARK_RED = '#8F0B21';
+const GOLD = '#C9A227';
+const INK = '#2B2B2B';
+const GRAY = '#6B6B6B';
+const CREAM = '#FFF8EC';
+const GREEN = '#1E7D46';
+
+const LINES = {
+  hello: [
+    '嗨嗨，我是小瓶子！🎳 點圖文選單或下面的按鈕，我就把圖卡送上。也可以直接打球員姓名查球道喔。',
+    '你好你好，瓶子在此！被撞了幾百次，查資料還是很穩的。想看哪一類圖卡呢？',
+    '嗨！聖誕帽戴好了，隨時上工。打球員姓名或「球道5」，圖卡馬上來。'
+  ],
+  thanks: [
+    '不客氣！被你謝謝，我站得更直了。🎳',
+    '小事小事，瓶子的職業道德就是站好服務。還需要什麼嗎？',
+    '謝謝你的謝謝！這比全倒還開心（對瓶子來說啦）。'
+  ],
+  cheer: [
+    '全倒全倒！🎳✨ 深呼吸，聖誕帽戴好，你可以的！',
+    '緊張很正常，我每天站在球道上都緊張。下一球就是你的！',
+    '洗溝只是球在探路，下一球它就認得回家的路了。加油！'
+  ],
+  notFound: [
+    '我翻遍了名單，沒找到這個名字耶。檢查一下錯字，或點「球員名單」選球道慢慢找？',
+    '嗯……這個名字我撞破頭也找不到。試試只打姓氏，或點球員名單選球道。',
+    '查無此人，瓶子很抱歉。是不是名字有同音字？點「球員名單」逐道確認最準。'
+  ],
+  fallback: [
+    '這句我被撞暈了，沒聽懂……😵 點下面的按鈕，或打球員姓名試試？',
+    '瓶子腦袋嗡嗡的，沒聽懂這句。打球員姓名、「球道5」、或點按鈕都可以喔。',
+    '我只是一支瓶子，這句超出我的理解範圍了……試試下面的功能按鈕吧！'
+  ],
+  foundTail: [
+    '比賽加油，全倒全倒！🎳',
+    '聖誕帽戴好，好運黏上來！',
+    '找到了就是好兆頭，今天手感一定熱！'
+  ]
+};
+
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const textMsg = (text) => ({ type: 'text', text });
+const s = (v) => String(v == null ? '' : v).trim();
+
+// ── Flex 基本零件 ──────────────────────────────────────────────────
+function kv(label, value) {
+  return {
+    type: 'box', layout: 'horizontal', spacing: 'sm',
+    contents: [
+      { type: 'text', text: label, size: 'sm', color: GRAY, flex: 2 },
+      { type: 'text', text: s(value) || '—', size: 'sm', color: INK, flex: 5, wrap: true, weight: 'bold' }
+    ]
+  };
+}
+
+function headerBand(title, sub) {
+  const contents = [
+    { type: 'text', text: title, color: '#FFFFFF', weight: 'bold', size: 'lg', wrap: true }
+  ];
+  if (sub) contents.push({ type: 'text', text: sub, color: '#FFE9A8', size: 'xs', wrap: true });
+  return {
+    type: 'box', layout: 'vertical', backgroundColor: RED, paddingAll: '14px',
+    contents
+  };
+}
+
+function postBtn(label, data, displayText, primary) {
+  return {
+    type: 'button', style: primary ? 'primary' : 'secondary',
+    color: primary ? RED : undefined, height: 'sm',
+    action: { type: 'postback', label: label.slice(0, 20), data, displayText }
+  };
+}
+
+function bubble(title, sub, bodyContents, footerBtns) {
+  const b = {
+    type: 'bubble', size: 'kilo',
+    header: headerBand(title, sub),
+    body: {
+      type: 'box', layout: 'vertical', spacing: 'sm', backgroundColor: CREAM,
+      paddingAll: '14px', contents: bodyContents
+    }
+  };
+  if (footerBtns && footerBtns.length) {
+    b.footer = {
+      type: 'box', layout: 'vertical', spacing: 'sm', backgroundColor: CREAM,
+      paddingAll: '12px', contents: footerBtns
+    };
+  }
+  return b;
+}
+
+function carouselMsg(altText, bubbles) {
+  return {
+    type: 'flex',
+    altText: altText.slice(0, 400),
+    contents: { type: 'carousel', contents: bubbles.slice(0, 12) }
+  };
+}
+
+// 超過 11 張時分頁：第 12 張固定為「下一頁」卡（postback 帶頁碼）
+function pagedCarousel(altText, bubbles, page, nextData, nextLabel) {
+  const PAGE = 11;
+  const totalPages = Math.max(1, Math.ceil(bubbles.length / PAGE));
+  const p = Math.min(Math.max(1, page || 1), totalPages);
+  const slice = bubbles.slice((p - 1) * PAGE, p * PAGE);
+  if (p < totalPages) {
+    slice.push(bubble('還有更多', '第 ' + p + ' / ' + totalPages + ' 頁', [
+      { type: 'text', text: '瓶子一次只能抱 11 張卡，剩下的在下一頁，點下面繼續看。', size: 'sm', color: GRAY, wrap: true }
+    ], [postBtn(nextLabel || '下一頁', nextData(p + 1), nextLabel || '下一頁', true)]));
+  }
+  return carouselMsg(altText, slice);
+}
+
+function emptyCard(title, note) {
+  return carouselMsg(title + '尚未公布', [
+    bubble(title, '尚未公布', [
+      { type: 'text', text: note || '主辦單位還在準備中，公布後小瓶子馬上更新圖卡。', size: 'sm', color: GRAY, wrap: true }
+    ], [postBtn('回功能選單', 'a=menu', '功能選單', true)])
+  ]);
+}
+
+// 範例列過濾：試算表還沒填正式內容前，不把範例字樣送到參加者手機
+const PLACEHOLDER = /範例|請填寫|請改為|請依正式|請填入/;
+function realRows(rows, fields) {
+  return rows.filter((r) => !fields.some((f) => PLACEHOLDER.test(s(r[f]))));
+}
+
+// ── 資料讀取：既有 Apps Script GET API（白名單），60 秒記憶體快取 ──────
+const cache = new Map();
+async function sheetRows(env, sheet) {
+  const hit = cache.get(sheet);
+  if (hit && Date.now() - hit.at < 60_000) return hit.rows;
+  const url = env.SHEET_API_URL + '?sheet=' + encodeURIComponent(sheet);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('sheet api ' + res.status);
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || 'sheet api error');
+  cache.set(sheet, { at: Date.now(), rows: data.rows || [] });
+  return data.rows || [];
+}
+
+async function settings(env) {
+  try {
+    const rows = await sheetRows(env, '設定');
+    const map = {};
+    rows.forEach((r) => { map[s(r['項目'])] = s(r['值']); });
+    return map;
+  } catch (_) { return {}; }
+}
+
+// ── 各類圖卡 ───────────────────────────────────────────────────────
+function playerBubble(r) {
+  const group = s(r['組別']) || s(r['備註']);
+  const rows = [
+    kv('球道', '第 ' + s(r['球道']) + ' 道'),
+    kv('專區', s(r['專區']) ? '第 ' + s(r['專區']) + ' 專區' : ''),
+    kv('分會', r['分會']),
+    kv('組別', group ? group + '組' : ''),
+    kv('桌號', r['桌號']),
+    kv('衣服尺寸', r['衣服尺寸'])
+  ];
+  const btns = [];
+  if (s(r['分會'])) {
+    btns.push(postBtn('同分會球員', 'a=club&v=' + encodeURIComponent(s(r['分會'])) + '&p=1',
+      s(r['分會']) + '分會球員', true));
+  }
+  btns.push(postBtn('選其他球道', 'a=players', '球員名單', false));
+  return bubble('🎳 ' + s(r['姓名']), (s(r['分會']) || '') + (group ? '・' + group + '組' : ''), rows, btns);
+}
+
+async function playersMenu(env) {
+  const rows = await sheetRows(env, '球道編排');
+  const lanes = [...new Set(rows.map((r) => s(r['球道'])).filter(Boolean))]
+    .sort((a, b) => Number(a) - Number(b));
+  const counts = {};
+  rows.forEach((r) => { counts[s(r['球道'])] = (counts[s(r['球道'])] || 0) + 1; });
+  const bubbles = [];
+  for (let i = 0; i < lanes.length; i += 3) {
+    const chunk = lanes.slice(i, i + 3);
+    bubbles.push(bubble(
+      '球道 ' + chunk[0] + '–' + chunk[chunk.length - 1],
+      '點球道看該道球員圖卡',
+      chunk.map((lane) => ({
+        type: 'text', size: 'sm', color: GRAY, wrap: true,
+        text: '第 ' + lane + ' 道：' + (counts[lane] || 0) + ' 位球員'
+      })),
+      chunk.map((lane) => postBtn('第 ' + lane + ' 球道', 'a=lane&v=' + lane, '第 ' + lane + ' 球道', true))
+    ));
+  }
+  if (!bubbles.length) return [textMsg('球員名單還沒準備好，瓶子先站好等一下。'), emptyCard('球員名單')];
+  return [
+    textMsg('球員名單來了！共 ' + rows.length + ' 位、' + lanes.length + ' 道。左右滑選球道，或直接打姓名我幫你找。🎳'),
+    carouselMsg('球員名單：選球道', bubbles)
+  ];
+}
+
+async function laneCards(env, lane) {
+  const norm = (x) => s(x).replace(/^0+/, '');
+  const rows = (await sheetRows(env, '球道編排')).filter((r) => norm(r['球道']) === norm(lane));
+  if (!rows.length) {
+    return [textMsg('第 ' + lane + ' 球道目前沒有編排球員耶（或這道今天休息）。點「球員名單」選其他球道看看。')];
+  }
+  return [
+    textMsg('第 ' + lane + ' 球道共 ' + rows.length + ' 位，圖卡左右滑。瓶子我站這道最久，都認識他們了！\n' + pick(LINES.foundTail)),
+    carouselMsg('第 ' + lane + ' 球道球員', rows.map(playerBubble))
+  ];
+}
+
+async function clubCards(env, club, page) {
+  const rows = (await sheetRows(env, '球道編排')).filter((r) => s(r['分會']) === club);
+  if (!rows.length) return [textMsg('找不到「' + club + '」分會的球員耶，點「球員名單」選球道看看。')];
+  return [
+    textMsg(club + '分會共 ' + rows.length + ' 位球員，圖卡左右滑。🎳'),
+    pagedCarousel(club + '分會球員', rows.map(playerBubble), page,
+      (p) => 'a=club&v=' + encodeURIComponent(club) + '&p=' + p, club + '下一頁')
+  ];
+}
+
+async function playerCards(env, name) {
+  const rows = await sheetRows(env, '球道編排');
+  let hits = rows.filter((r) => s(r['姓名']) === name);
+  if (!hits.length) hits = rows.filter((r) => s(r['姓名']).includes(name));
+  if (!hits.length) return null;
+  return [
+    textMsg('找到了！🎳 共 ' + hits.length + ' 筆，圖卡左右滑。\n' + pick(LINES.foundTail)),
+    pagedCarousel('球員查詢：' + name, hits.map(playerBubble), 1,
+      (p) => 'a=find&v=' + encodeURIComponent(name) + '&p=' + p, '下一頁')
+  ];
+}
+
+async function findCards(env, name, page) {
+  const rows = await sheetRows(env, '球道編排');
+  let hits = rows.filter((r) => s(r['姓名']) === name);
+  if (!hits.length) hits = rows.filter((r) => s(r['姓名']).includes(name));
+  if (!hits.length) return [textMsg(pick(LINES.notFound))];
+  return [
+    textMsg('「' + name + '」共 ' + hits.length + ' 筆，第 ' + page + ' 頁。'),
+    pagedCarousel('球員查詢：' + name, hits.map(playerBubble), page,
+      (p) => 'a=find&v=' + encodeURIComponent(name) + '&p=' + p, '下一頁')
+  ];
+}
+
+async function sponsorCards(env, page) {
+  const rows = realRows(await sheetRows(env, '贊助名單'), ['贊助單位', '贊助項目', '備註']);
+  if (!rows.length) {
+    return [textMsg('贊助名單還在整理中，公布後小瓶子馬上送上圖卡。謝謝每一位支持比賽的朋友！'), emptyCard('贊助名單')];
+  }
+  const bubbles = rows.map((r) => bubble('🤝 ' + s(r['贊助單位']), '贊助名單', [
+    kv('贊助項目', r['贊助項目']),
+    ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
+  ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
+  return [
+    textMsg('感謝贊助單位大力支持！共 ' + rows.length + ' 個單位，圖卡左右滑。沒有他們，我這支瓶子可能還在倉庫裡睡覺。'),
+    pagedCarousel('贊助名單', bubbles, page, (p) => 'a=sponsors&p=' + p, '贊助名單下一頁')
+  ];
+}
+
+async function raffleCards(env, page) {
+  const rows = realRows(await sheetRows(env, '摸彩兌獎'), ['獎項', '獎品', '備註']);
+  if (!rows.length) {
+    return [textMsg('摸彩獎項還在準備中，先把好運存起來！公布後小瓶子馬上更新圖卡。🎁'), emptyCard('摸彩兌獎')];
+  }
+  const won = rows.filter((r) => s(r['中獎姓名']) !== '');
+  const bubbles = rows.map((r) => {
+    const status = s(r['兌獎狀態']) || (s(r['中獎姓名']) ? '已抽出' : '未抽出');
+    const statusColor = status === '已兌獎' ? GREEN : status === '已抽出' ? RED : GRAY;
+    return bubble('🎁 ' + s(r['獎項']), s(r['獎品']), [
+      kv('獎品', r['獎品']),
+      {
+        type: 'box', layout: 'horizontal', spacing: 'sm',
+        contents: [
+          { type: 'text', text: '狀態', size: 'sm', color: GRAY, flex: 2 },
+          { type: 'text', text: status, size: 'sm', color: statusColor, flex: 5, weight: 'bold', wrap: true }
+        ]
+      },
+      ...(s(r['中獎姓名']) ? [kv('中獎者', r['中獎姓名'] + (s(r['中獎編號']) ? '（' + s(r['中獎編號']) + '）' : ''))] : []),
+      ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
+    ], [postBtn('重新整理摸彩', 'a=raffle&p=1', '摸彩兌獎', true)]);
+  });
+  let intro = '摸彩兌獎圖卡來了！目前已開出 ' + won.length + ' / ' + rows.length + ' 個獎項，左右滑看每一獎。';
+  if (won.length) {
+    const last = won[won.length - 1];
+    intro += '\n最新開出：' + s(last['獎項']) + ' ' + s(last['獎品']) + ' → ' + s(last['中獎姓名']);
+  }
+  intro += '\n中獎記得帶證件找工作人員兌獎。祝你手氣比我的頭還硬！🎁';
+  return [textMsg(intro), pagedCarousel('摸彩兌獎', bubbles, page, (p) => 'a=raffle&p=' + p, '摸彩下一頁')];
+}
+
+async function staffCards(env, page) {
+  const rows = realRows(await sheetRows(env, '工作人員'), ['姓名', '職務', '備註']);
+  if (!rows.length) {
+    return [textMsg('工作人員名單還在整理中。現場有問題，找戴工作人員證的夥伴最快！'), emptyCard('工作人員名單')];
+  }
+  const bubbles = rows.map((r) => bubble('🧑‍🤝‍🧑 ' + s(r['姓名']), s(r['職務']) || '工作人員', [
+    kv('職務', r['職務']),
+    ...(s(r['分會']) ? [kv('分會', r['分會'])] : []),
+    ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
+  ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
+  return [
+    textMsg('工作人員圖卡來了！共 ' + rows.length + ' 位，左右滑。現場找他們最快，我只能在手機裡被撞倒啦。'),
+    pagedCarousel('工作人員名單', bubbles, page, (p) => 'a=staff&p=' + p, '工作人員下一頁')
+  ];
+}
+
+async function programCards(env, page) {
+  const rows = realRows(await sheetRows(env, '節目表'), ['時間', '節目', '備註']);
+  if (!rows.length) {
+    return [textMsg('節目表還在排，公布後小瓶子馬上送上圖卡。聖誕帽先戴好，節目比較不會錯過。'), emptyCard('節目表')];
+  }
+  const bubbles = rows.map((r, i) => bubble('🕐 ' + (s(r['時間']) || '節目 ' + (i + 1)), s(r['節目']), [
+    kv('節目', r['節目']),
+    ...(s(r['負責']) ? [kv('負責', r['負責'])] : []),
+    ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
+  ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
+  return [
+    textMsg('節目表圖卡來了！共 ' + rows.length + ' 項，左右滑照時間看。'),
+    pagedCarousel('節目表', bubbles, page, (p) => 'a=program&p=' + p, '節目表下一頁')
+  ];
+}
+
+async function noticeCards(env, page) {
+  const rows = realRows(await sheetRows(env, '注意事項'), ['項目', '內容']);
+  if (!rows.length) {
+    return [textMsg('注意事項還在整理中，出發前再點一次看看。'), emptyCard('注意事項')];
+  }
+  const bubbles = rows.map((r, i) => bubble('📌 ' + (s(r['項目']) || '注意事項 ' + (i + 1)), '注意事項', [
+    { type: 'text', text: s(r['內容']), size: 'sm', color: INK, wrap: true }
+  ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
+  return [
+    textMsg('注意事項圖卡整理好了，出發前左右滑看一遍。瓶子小提醒：提早到場、穿運動鞋、帶證件兌獎！'),
+    pagedCarousel('注意事項', bubbles, page, (p) => 'a=notice&p=' + p, '注意事項下一頁')
+  ];
+}
+
+async function menuCards(env) {
+  const cfg = await settings(env);
+  const title = cfg['活動名稱'] || '保齡球比賽';
+  const subParts = [cfg['活動日期'], cfg['活動地點']].filter(Boolean);
+  const item = (label, data, desc) => bubble('🎳 ' + label, title, [
+    { type: 'text', text: desc, size: 'sm', color: GRAY, wrap: true }
+  ], [postBtn('看' + label, data, label, true)]);
+  const bubbles = [
+    item('球員名單', 'a=players', '選球道看球員圖卡，或直接打姓名查詢。'),
+    item('贊助名單', 'a=sponsors&p=1', '感謝支持比賽的贊助單位。'),
+    item('摸彩兌獎', 'a=raffle&p=1', '獎項、中獎者與兌獎狀態即時看。'),
+    item('工作人員名單', 'a=staff&p=1', '現場需要幫忙，找他們最快。'),
+    item('節目表', 'a=program&p=1', '比賽流程與時間一張卡看懂。'),
+    item('注意事項', 'a=notice&p=1', '報到、球鞋、摸彩券，出發前看一遍。')
+  ];
+  return [
+    textMsg('我是小瓶子！🎳 ' + title + (subParts.length ? '（' + subParts.join('・') + '）' : '') + '功能圖卡在下面，左右滑點按鈕，或直接打球員姓名給我。'),
+    carouselMsg(title + '功能選單', bubbles)
+  ];
+}
+
+function quickMsg() {
+  return {
+    type: 'text',
+    text: '也可以直接點下面的功能：',
+    quickReply: {
+      items: [
+        { type: 'action', action: { type: 'message', label: '球員名單', text: '球員名單' } },
+        { type: 'action', action: { type: 'message', label: '摸彩兌獎', text: '摸彩兌獎' } },
+        { type: 'action', action: { type: 'message', label: '節目表', text: '節目表' } },
+        { type: 'action', action: { type: 'message', label: '注意事項', text: '注意事項' } }
+      ]
+    }
+  };
+}
+
+// ── 路由：postback（圖卡按鈕）與文字（圖文選單／打字）──────────────
+async function routePostback(env, data) {
+  const q = new URLSearchParams(data || '');
+  const a = q.get('a') || '';
+  const v = q.get('v') || '';
+  const p = Number(q.get('p') || 1) || 1;
+  switch (a) {
+    case 'menu': return menuCards(env);
+    case 'players': return playersMenu(env);
+    case 'lane': return laneCards(env, v);
+    case 'club': return clubCards(env, v, p);
+    case 'find': return findCards(env, v, p);
+    case 'sponsors': return sponsorCards(env, p);
+    case 'raffle': return raffleCards(env, p);
+    case 'staff': return staffCards(env, p);
+    case 'program': return programCards(env, p);
+    case 'notice': return noticeCards(env, p);
+    default: return [textMsg(pick(LINES.fallback)), quickMsg()];
+  }
+}
+
+async function route(env, raw) {
+  const text = s(raw);
+  const t = text.toLowerCase();
+
+  if (t === 'menu' || text === '選單' || text === '功能' || text === '功能選單') return menuCards(env);
+
+  const laneMatch =
+    text.match(/(?:球道|lane)\s*(\d{1,2})/i) ||
+    text.match(/第\s*(\d{1,2})\s*(?:球道|道)/) ||
+    text.match(/^(\d{1,2})\s*號?球道$/);
+  if (laneMatch) return laneCards(env, laneMatch[1]);
+
+  if (/摸彩|中獎|兌獎|獎品|抽獎/.test(text)) return raffleCards(env, 1);
+  if (/節目|流程|幾點|時間表/.test(text)) return programCards(env, 1);
+  if (/贊助/.test(text)) return sponsorCards(env, 1);
+  if (/工作人員|找人|幫忙|聯絡/.test(text)) return staffCards(env, 1);
+  if (/注意|規則|須知/.test(text)) return noticeCards(env, 1);
+  if (/球員|名單|我在哪|查人/.test(text)) return playersMenu(env);
+
+  if (/^(你好|嗨|hi|hello|哈囉|在嗎)/i.test(text)) return [textMsg(pick(LINES.hello)), ...(await menuCards(env)).slice(1)];
+  if (/謝謝|感謝|thanks/i.test(text)) return [textMsg(pick(LINES.thanks))];
+  if (/加油|緊張|洗溝|全倒|strike/i.test(text)) return [textMsg(pick(LINES.cheer))];
+  if (/你是誰|真人|機器人/.test(text)) {
+    return [textMsg('我是小瓶子，官方帳號的自動助理，不是真人喔。查球員、球道、摸彩我都很在行；需要真人協助請點「工作人員名單」。'), quickMsg()];
+  }
+  if (/聖誕|麋鹿/.test(text)) return [textMsg('被你發現了！我的聖誕帽是跟聖誕老人借的，戴了好運加倍。🎅 聽說今天全倒的人會被聖誕老人多看一眼喔（未確認，但值得一試）。')];
+  if (/再見|掰掰|bye/i.test(text)) return [textMsg('掰掰，謝謝你來找小瓶子玩！🎳 比賽結束記得點「摸彩兌獎」看結果。')];
+
+  if (/^[\u4e00-\u9fa5a-zA-Z]{2,5}$/.test(text) && !/[嗎呢吧？?]/.test(text) &&
+      !/天氣|如何|什麼|怎麼|哪裡|何時|今天|明天/.test(text)) {
+    const found = await playerCards(env, text);
+    if (found) return found;
+    return [textMsg(pick(LINES.notFound)), quickMsg()];
+  }
+
+  return [textMsg(pick(LINES.fallback)), quickMsg()];
+}
+
+// ── LINE API ───────────────────────────────────────────────────────
+async function reply(env, replyToken, messages) {
+  const res = await fetch('https://api.line.me/v2/bot/message/reply', {
+    method: 'post',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + env.LINE_CHANNEL_ACCESS_TOKEN
+    },
+    body: JSON.stringify({ replyToken, messages: messages.slice(0, 5) })
+  });
+  if (!res.ok) console.error('LINE reply failed', res.status, await res.text());
+}
+
+async function handleEvent(env, ev) {
+  if (!ev || !ev.replyToken) return;
+  try {
+    if (ev.type === 'follow') {
+      const menu = await menuCards(env);
+      await reply(env, ev.replyToken, [
+        textMsg('嗨嗨，歡迎來到保齡球比賽！🎳\n我是小瓶子，戴聖誕帽的那支保齡球瓶，專門負責被撞倒，還有幫你查資料。\n\n點圖文選單或下面的圖卡，或直接打球員姓名查球道。被撞倒也要站好，這是瓶子的職業道德！'),
+        menu[1]
+      ]);
+      return;
+    }
+    if (ev.type === 'postback') {
+      await reply(env, ev.replyToken, await routePostback(env, (ev.postback && ev.postback.data) || ''));
+      return;
+    }
+    if (ev.type === 'message' && ev.message && ev.message.type === 'text') {
+      await reply(env, ev.replyToken, await route(env, ev.message.text || ''));
+      return;
+    }
+    if (ev.type === 'message') {
+      await reply(env, ev.replyToken, [textMsg('瓶子只看得懂文字訊息喔，打字給我就可以！想查球員就打姓名，想看摸彩就打「摸彩」。'), quickMsg()]);
+    }
+  } catch (err) {
+    console.error('handleEvent error', (err && err.stack) || err);
+    try {
+      await reply(env, ev.replyToken, [textMsg('瓶子剛剛被撞暈了一下，圖卡沒送成……再點一次試試，或打球員姓名給我查。'), quickMsg()]);
+    } catch (_) { /* reply token 可能已失效，忽略 */ }
+  }
+}
+
+// ── 簽章驗證：HMAC-SHA256(raw body, channel secret) → base64 ───────
+async function verifySignature(secret, rawBody, signature) {
+  if (!secret || !signature) return false;
+  const key = await crypto.subtle.importKey(
+    'raw', new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+  );
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(rawBody));
+  const expected = btoa(String.fromCharCode(...new Uint8Array(mac)));
+  if (expected.length !== signature.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
+  return diff === 0;
+}
+
+// ── 入口 ───────────────────────────────────────────────────────────
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (request.method === 'GET') {
+      return new Response('小瓶子 webhook server OK', { status: 200 });
+    }
+    if (request.method !== 'POST') return new Response('method not allowed', { status: 405 });
+
+    const rawBody = await request.text();
+    const signature = request.headers.get('x-line-signature') || '';
+    const ok = await verifySignature(env.LINE_CHANNEL_SECRET, rawBody, signature);
+    if (!ok) return new Response('invalid signature', { status: 401 });
+
+    let events = [];
+    try { events = JSON.parse(rawBody).events || []; } catch (_) { events = []; }
+
+    // 先回 200（LINE Verify 與 webhook 都要求快速 200），事件在背景處理；
+    // reply token 約 1 分鐘內有效，背景處理綽綽有餘。
+    ctx.waitUntil(Promise.all(events.map((ev) => handleEvent(env, ev))));
+    return new Response('ok', { status: 200 });
+  }
+};

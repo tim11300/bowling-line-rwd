@@ -1,0 +1,15 @@
+{
+  // Cloudflare Worker 設定（本檔可以進 GitHub：只有非祕密設定）
+  // 祕密絕對不要寫在這裡。用 `npx wrangler secret put <名稱>` 或
+  // Dashboard → Worker → Settings → Variables and Secrets（Type: Secret）設定：
+  //   LINE_CHANNEL_SECRET
+  //   LINE_CHANNEL_ACCESS_TOKEN
+  "name": "bowling-line-bot",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "vars": {
+    // 非祕密：既有 Apps Script 資料 API（與網站 config.js 相同，讀白名單欄位）
+    "SHEET_API_URL": "https://script.google.com/macros/s/AKfycbylmIGWnojCpMQneDG1oFUgt7tX90H6-kIrCY72hr56wkzYGyPy4fcQud3eljGBSNZc/exec",
+    "SITE_URL": "https://tim11300.github.io/bowling-line-rwd/"
+  }
+}
