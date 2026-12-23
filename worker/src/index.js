@@ -4,6 +4,7 @@
  * 顯示方式：全部用 Flex Message 輪播圖卡（carousel），不跳網站。
  *   圖文選單 6 格改為「文字」動作：球員名單／贊助名單／摸彩兌獎／
  *   工作人員名單／節目表／注意事項，點下去 Bot 直接回輪播圖卡。
+ *   另支援「晚宴活動／晚會」關鍵字：只顯示節目表晚會段圖卡。
  *
  * 架構分工（重要）：
  *   - GitHub：只放程式（本檔、網站前端、Apps Script 程式），不放祕密
@@ -83,7 +84,7 @@ function headerBand(title, sub) {
   const contents = [
     { type: 'text', text: title, color: '#FFFFFF', weight: 'bold', size: 'lg', wrap: true }
   ];
-  if (sub) contents.push({ type: 'text', text: sub, color: '#FFE9A8', size: 'xs', wrap: true, weight: 'normal' });
+  if (sub) contents.push({ type: 'text', text: sub, color: '#FFE9A8', size: 'xs', wrap: true, weight: 'regular' });
   return {
     type: 'box', layout: 'vertical', backgroundColor: RED, paddingAll: '14px',
     contents
@@ -152,18 +153,64 @@ function realRows(rows, fields) {
   return rows.filter((r) => !fields.some((f) => PLACEHOLDER.test(s(r[f]))));
 }
 
-// ── 資料讀取：既有 Apps Script GET API（白名單），60 秒記憶體快取 ──────
+// ── 資料讀取：既有 Apps Script GET API（白名單）──────────────────────
+// Apps Script 回應約 2.5–5 秒，是回覆慢的主因。用 KV 快取（SHEET_CACHE 綁定）：
+// 5 分鐘內直接回快取；過期先回舊資料、背景更新。無 KV 綁定時退回記憶體快取。
 const cache = new Map();
-async function sheetRows(env, sheet) {
-  const hit = cache.get(sheet);
-  if (hit && Date.now() - hit.at < 60_000) return hit.rows;
+const CACHE_TTL = 5 * 60_000;
+let bgCtx = null;
+const refreshing = new Set();
+
+async function fetchSheetRows(env, sheet) {
   const url = env.SHEET_API_URL + '?sheet=' + encodeURIComponent(sheet);
   const res = await fetch(url);
   if (!res.ok) throw new Error('sheet api ' + res.status);
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || 'sheet api error');
-  cache.set(sheet, { at: Date.now(), rows: data.rows || [] });
-  return data.rows || [];
+  const rows = data.rows || [];
+  cache.set(sheet, { at: Date.now(), rows });
+  if (env.SHEET_CACHE) {
+    const put = env.SHEET_CACHE.put(sheet, JSON.stringify({ at: Date.now(), rows }))
+      .catch(() => {});
+    if (bgCtx) bgCtx.waitUntil(put);
+  }
+  return rows;
+}
+
+function refreshInBackground(env, sheet) {
+  if (refreshing.has(sheet)) return;
+  refreshing.add(sheet);
+  const refresh = fetchSheetRows(env, sheet)
+    .catch(() => {})
+    .finally(() => refreshing.delete(sheet));
+  if (bgCtx) bgCtx.waitUntil(refresh);
+}
+
+const nonEmpty = (rows) => (rows || []).filter((r) =>
+  Object.values(r).some((v) => s(v) !== ''));
+
+async function sheetRows(env, sheet) {
+  return nonEmpty(await sheetRowsRaw(env, sheet));
+}
+
+async function sheetRowsRaw(env, sheet) {
+  const hit = cache.get(sheet);
+  if (hit) {
+    if (Date.now() - hit.at >= CACHE_TTL) refreshInBackground(env, sheet);
+    return hit.rows;
+  }
+  if (env.SHEET_CACHE) {
+    try {
+      const raw = await env.SHEET_CACHE.get(sheet);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        cache.set(sheet, { at: parsed.at || 0, rows: parsed.rows || [] });
+        if (Date.now() - (parsed.at || 0) >= CACHE_TTL) refreshInBackground(env, sheet);
+        return parsed.rows || [];
+      }
+    } catch (_) { /* KV 讀取失敗就直接抓 */ }
+  }
+  return fetchSheetRows(env, sheet);
 }
 
 async function settings(env) {
@@ -191,33 +238,54 @@ function playerBubble(r) {
     btns.push(postBtn('同分會球員', 'a=club&v=' + encodeURIComponent(s(r['分會'])) + '&p=1',
       s(r['分會']) + '分會球員', true));
   }
-  btns.push(postBtn('選其他球道', 'a=players', '球員名單', false));
+  btns.push(postBtn('回專區選單', 'a=players', '球員名單', false));
   return bubble('🎳 ' + s(r['姓名']), (s(r['分會']) || '') + (group ? '・' + group + '組' : ''), rows, btns);
 }
 
 async function playersMenu(env) {
   const rows = await sheetRows(env, '球道編排');
-  const lanes = [...new Set(rows.map((r) => s(r['球道'])).filter(Boolean))]
+  const zones = [...new Set(rows.map((r) => s(r['專區'])).filter(Boolean))]
     .sort((a, b) => Number(a) - Number(b));
   const counts = {};
-  rows.forEach((r) => { counts[s(r['球道'])] = (counts[s(r['球道'])] || 0) + 1; });
+  const clubs = {};
+  rows.forEach((r) => {
+    const z = s(r['專區']);
+    counts[z] = (counts[z] || 0) + 1;
+    (clubs[z] = clubs[z] || new Set()).add(s(r['分會']));
+  });
   const bubbles = [];
-  for (let i = 0; i < lanes.length; i += 3) {
-    const chunk = lanes.slice(i, i + 3);
+  for (let i = 0; i < zones.length; i += 3) {
+    const chunk = zones.slice(i, i + 3);
     bubbles.push(bubble(
-      '球道 ' + chunk[0] + '–' + chunk[chunk.length - 1],
-      '點球道看該道球員圖卡',
-      chunk.map((lane) => ({
+      '專區 ' + chunk[0] + (chunk.length > 1 ? '–' + chunk[chunk.length - 1] : ''),
+      '先選專區，再看該專區球員圖卡',
+      chunk.map((zone) => ({
         type: 'text', size: 'sm', color: GRAY, wrap: true,
-        text: '第 ' + lane + ' 道：' + (counts[lane] || 0) + ' 位球員'
+        text: '第 ' + zone + ' 專區：' + (counts[zone] || 0) + ' 位球員・' + (clubs[zone] ? clubs[zone].size : 0) + ' 個分會'
       })),
-      chunk.map((lane) => postBtn('第 ' + lane + ' 球道', 'a=lane&v=' + lane, '第 ' + lane + ' 球道', true))
+      chunk.map((zone) => postBtn('第 ' + zone + ' 專區', 'a=zone&v=' + encodeURIComponent(zone) + '&p=1', '第 ' + zone + ' 專區球員', true))
     ));
   }
   if (!bubbles.length) return [textMsg('球員名單還沒準備好，瓶子先站好等一下。'), emptyCard('球員名單')];
   return [
-    textMsg('球員名單來了！共 ' + rows.length + ' 位、' + lanes.length + ' 道。左右滑選球道，或直接打姓名我幫你找。🎳'),
-    carouselMsg('球員名單：選球道', bubbles)
+    textMsg('球員名單來了！共 ' + rows.length + ' 位，先以專區分類（共 ' + zones.length + ' 個專區）。左右滑選專區，或直接打姓名我幫你找。🎳'),
+    carouselMsg('球員名單：選專區', bubbles)
+  ];
+}
+
+async function zoneCards(env, zone, page) {
+  const norm = (x) => s(x).replace(/^0+/, '');
+  const rows = (await sheetRows(env, '球道編排'))
+    .filter((r) => norm(r['專區']) === norm(zone))
+    .sort((a, b) => s(a['分會']).localeCompare(s(b['分會']), 'zh-Hant') || Number(a['球道']) - Number(b['球道']));
+  if (!rows.length) {
+    return [textMsg('第 ' + zone + ' 專區目前沒有編排球員耶。點「球員名單」選其他專區看看。')];
+  }
+  const clubCount = new Set(rows.map((r) => s(r['分會']))).size;
+  return [
+    textMsg('第 ' + zone + ' 專區共 ' + rows.length + ' 位球員、' + clubCount + ' 個分會，圖卡左右滑（依分會排列）。\n' + pick(LINES.foundTail)),
+    pagedCarousel('第 ' + zone + ' 專區球員', rows.map(playerBubble), page,
+      (p) => 'a=zone&v=' + encodeURIComponent(zone) + '&p=' + p, '第' + zone + '專區下一頁')
   ];
 }
 
@@ -345,6 +413,25 @@ async function programCards(env, page) {
   ];
 }
 
+// 晚宴活動：節目表中「晚會」列之後的晚宴段（頒獎、表演、摸彩）
+async function dinnerCards(env, page) {
+  const all = realRows(await sheetRows(env, '節目表'), ['時間', '節目', '備註']);
+  const start = all.findIndex((r) => s(r['時間']) === '晚會');
+  const rows = start >= 0 ? all.slice(start) : all;
+  if (!rows.length) {
+    return [textMsg('晚宴流程還在排，公布後小瓶子馬上送上圖卡。'), emptyCard('晚宴活動')];
+  }
+  const bubbles = rows.map((r, i) => bubble('🌙 ' + (s(r['時間']) || '晚宴 ' + (i + 1)), s(r['節目']), [
+    kv('節目', r['節目']),
+    ...(s(r['負責']) ? [kv('負責', r['負責'])] : []),
+    ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
+  ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
+  return [
+    textMsg('晚宴活動圖卡來了！共 ' + rows.length + ' 項，左右滑照時間看。頒獎和摸彩都在裡面，別走太遠喔！'),
+    pagedCarousel('晚宴活動', bubbles, page, (p) => 'a=dinner&p=' + p, '晚宴下一頁')
+  ];
+}
+
 async function noticeCards(env, page) {
   const rows = realRows(await sheetRows(env, '注意事項'), ['項目', '內容']);
   if (!rows.length) {
@@ -354,7 +441,7 @@ async function noticeCards(env, page) {
     { type: 'text', text: s(r['內容']), size: 'sm', color: INK, wrap: true }
   ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
   return [
-    textMsg('注意事項圖卡整理好了，出發前左右滑看一遍。瓶子小提醒：提早到場、穿運動鞋、帶證件兌獎！'),
+    textMsg('獎項與摸彩明細整理好了，共 ' + rows.length + ' 項，左右滑看一遍。瓶子小提醒：唱號三次未上台可能等同放棄，別走太遠喔！'),
     pagedCarousel('注意事項', bubbles, page, (p) => 'a=notice&p=' + p, '注意事項下一頁')
   ];
 }
@@ -367,12 +454,13 @@ async function menuCards(env) {
     { type: 'text', text: desc, size: 'sm', color: GRAY, wrap: true }
   ], [postBtn('看' + label, data, label, true)]);
   const bubbles = [
-    item('球員名單', 'a=players', '選球道看球員圖卡，或直接打姓名查詢。'),
+    item('球員名單', 'a=players', '先選專區看球員圖卡，或直接打姓名查詢。'),
     item('贊助名單', 'a=sponsors&p=1', '感謝支持比賽的贊助單位。'),
     item('摸彩兌獎', 'a=raffle&p=1', '獎項、中獎者與兌獎狀態即時看。'),
     item('工作人員名單', 'a=staff&p=1', '現場需要幫忙，找他們最快。'),
     item('節目表', 'a=program&p=1', '比賽流程與時間一張卡看懂。'),
-    item('注意事項', 'a=notice&p=1', '報到、球鞋、摸彩券，出發前看一遍。')
+    item('晚宴活動', 'a=dinner&p=1', '頒獎、表演與摸彩，晚宴流程看這裡。'),
+    item('注意事項', 'a=notice&p=1', '獎項、摸彩明細與兌獎規則看一遍。')
   ];
   return [
     textMsg('我是小瓶子！🎳 ' + title + (subParts.length ? '（' + subParts.join('・') + '）' : '') + '功能圖卡在下面，左右滑點按鈕，或直接打球員姓名給我。'),
@@ -405,12 +493,14 @@ async function routePostback(env, data) {
     case 'menu': return menuCards(env);
     case 'players': return playersMenu(env);
     case 'lane': return laneCards(env, v);
+    case 'zone': return zoneCards(env, v, p);
     case 'club': return clubCards(env, v, p);
     case 'find': return findCards(env, v, p);
     case 'sponsors': return sponsorCards(env, p);
     case 'raffle': return raffleCards(env, p);
     case 'staff': return staffCards(env, p);
     case 'program': return programCards(env, p);
+    case 'dinner': return dinnerCards(env, p);
     case 'notice': return noticeCards(env, p);
     default: return [textMsg(pick(LINES.fallback)), quickMsg()];
   }
@@ -426,9 +516,15 @@ async function route(env, raw) {
     text.match(/(?:球道|lane)\s*(\d{1,2})/i) ||
     text.match(/第\s*(\d{1,2})\s*(?:球道|道)/) ||
     text.match(/^(\d{1,2})\s*號?球道$/);
+  const zoneMatch =
+    text.match(/專區\s*(\d{1,2})/) ||
+    text.match(/第\s*(\d{1,2})\s*專區/);
+  if (zoneMatch) return zoneCards(env, zoneMatch[1], 1);
+
   if (laneMatch) return laneCards(env, laneMatch[1]);
 
   if (/摸彩|中獎|兌獎|獎品|抽獎/.test(text)) return raffleCards(env, 1);
+  if (/晚宴|晚會/.test(text)) return dinnerCards(env, 1);
   if (/節目|流程|幾點|時間表/.test(text)) return programCards(env, 1);
   if (/贊助/.test(text)) return sponsorCards(env, 1);
   if (/工作人員|找人|幫忙|聯絡/.test(text)) return staffCards(env, 1);
@@ -531,7 +627,9 @@ export default {
 
     // 先回 200（LINE Verify 與 webhook 都要求快速 200），事件在背景處理；
     // reply token 約 1 分鐘內有效，背景處理綽綽有餘。
+    bgCtx = ctx;
     ctx.waitUntil(Promise.all(events.map((ev) => handleEvent(env, ev))));
     return new Response('ok', { status: 200 });
   }
 };
+
