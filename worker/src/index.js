@@ -397,38 +397,112 @@ async function staffCards(env, page) {
   ];
 }
 
+
+// 節目表／晚宴活動：GST 式時段列表卡（一張卡一個時段，時間＋節目一行一列，
+// 頒獎／摸彩紅字粗體標示）。資料讀試算表節目表，改時間不用改程式；
+// 太長的負責名單與內部備註不顯示，短備註（獎金、兌獎規則）保留。
+const SCHED_BREAK = /^(跳獎|頒獎|第一階段摸彩|第二階段摸彩|第三階段摸彩|總監獎)/;
+const SCHED_HL = /頒獎|跳獎|摸彩|總監獎|頭獎/;
+
+function schedStart(t) {
+  const m = s(t).match(/^(\d{1,2}:\d{2})/);
+  return m ? m[1] : s(t);
+}
+function schedEnd(t) {
+  const m = s(t).match(/-(\d{1,2}:\d{2})$/);
+  return m ? m[1] : schedStart(t);
+}
+function schedText(r) {
+  let txt = s(r['節目']);
+  if (s(r['負責']) && s(r['負責']).length <= 24) txt += '（' + s(r['負責']) + '）';
+  if (s(r['備註']) && s(r['備註']).length <= 36) txt += '・' + s(r['備註']);
+  return txt;
+}
+function schedRow(r, alt) {
+  const hl = SCHED_HL.test(s(r['節目']));
+  return {
+    type: 'box', layout: 'horizontal', spacing: 'md',
+    paddingAll: '8px', cornerRadius: '8px',
+    backgroundColor: alt ? CREAM : '#FFFFFF',
+    contents: [
+      { type: 'text', text: schedStart(r['時間']), size: 'sm', weight: 'bold', color: DARK_RED, flex: 0 },
+      { type: 'text', text: schedText(r), size: 'sm', color: hl ? RED : INK, weight: hl ? 'bold' : 'regular', wrap: true, flex: 5 }
+    ]
+  };
+}
+function schedChunks(rows) {
+  const chunks = [];
+  let cur = [];
+  for (const r of rows) {
+    if (cur.length >= 6 && SCHED_BREAK.test(s(r['節目'])) && !SCHED_BREAK.test(s(cur[cur.length - 1]['節目']))) {
+      chunks.push(cur); cur = [];
+    }
+    if (cur.length >= 12) { chunks.push(cur); cur = []; }
+    cur.push(r);
+  }
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+function schedBubble(secName, rows, colorIdx) {
+  const timed = rows.filter((r) => /^\d/.test(s(r['時間'])));
+  const title = timed.length
+    ? schedStart(timed[0]['時間']) + '–' + schedEnd(timed[timed.length - 1]['時間']) + ' ' + secName
+    : secName;
+  const host = rows[0] && /主持人$/.test(s(rows[0]['節目'])) ? '主持人：' + s(rows[0]['負責']) : '保齡球聯誼賽暨聯誼晚會';
+  return {
+    type: 'bubble', size: 'mega',
+    header: {
+      type: 'box', layout: 'vertical', paddingAll: '16px',
+      backgroundColor: colorIdx % 2 ? DARK_RED : RED,
+      contents: [
+        { type: 'text', text: title, weight: 'bold', size: 'md', color: '#FFFFFF', wrap: true },
+        { type: 'text', text: host, size: 'xs', color: '#FFE9A8', wrap: true }
+      ]
+    },
+    body: {
+      type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px',
+      contents: rows.filter((r) => !/主持人$/.test(s(r['節目']))).map((r, i) => schedRow(r, i % 2 === 0))
+    },
+    footer: {
+      type: 'box', layout: 'vertical', paddingAll: '12px',
+      contents: [postBtn('回功能選單', 'a=menu', '功能選單', false)]
+    }
+  };
+}
+async function scheduleCards(env, dinnerOnly) {
+  const all = realRows(await sheetRows(env, '節目表'), ['時間', '節目', '備註']);
+  const idx = all.findIndex((r) => s(r['時間']) === '晚會');
+  const sections = dinnerOnly
+    ? [['晚宴活動', idx >= 0 ? all.slice(idx) : all]]
+    : [['開幕式', idx >= 0 ? all.slice(0, idx) : all], ['晚宴活動', idx >= 0 ? all.slice(idx) : []]];
+  const bubbles = [];
+  for (const [name, rows] of sections) {
+    if (!rows.length) continue;
+    for (const chunk of schedChunks(rows)) bubbles.push(schedBubble(name, chunk, bubbles.length));
+  }
+  return bubbles;
+}
+
 async function programCards(env, page) {
-  const rows = realRows(await sheetRows(env, '節目表'), ['時間', '節目', '備註']);
-  if (!rows.length) {
+  const bubbles = await scheduleCards(env, false);
+  if (!bubbles.length) {
     return [textMsg('節目表還在排，公布後小瓶子馬上送上圖卡。聖誕帽先戴好，節目比較不會錯過。'), emptyCard('節目表')];
   }
-  const bubbles = rows.map((r, i) => bubble('🕐 ' + (s(r['時間']) || '節目 ' + (i + 1)), s(r['節目']), [
-    kv('節目', r['節目']),
-    ...(s(r['負責']) ? [kv('負責', r['負責'])] : []),
-    ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
-  ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
   return [
-    textMsg('節目表圖卡來了！共 ' + rows.length + ' 項，左右滑照時間看。'),
-    pagedCarousel('節目表', bubbles, page, (p) => 'a=program&p=' + p, '節目表下一頁')
+    textMsg('節目表圖卡來了！共 ' + bubbles.length + ' 張時段卡，左右滑照時間看。'),
+    carouselMsg('節目表', bubbles)
   ];
 }
 
-// 晚宴活動：節目表中「晚會」列之後的晚宴段（頒獎、表演、摸彩）
+// 晚宴活動：只顯示節目表晚會段（頒獎、表演、摸彩）
 async function dinnerCards(env, page) {
-  const all = realRows(await sheetRows(env, '節目表'), ['時間', '節目', '備註']);
-  const start = all.findIndex((r) => s(r['時間']) === '晚會');
-  const rows = start >= 0 ? all.slice(start) : all;
-  if (!rows.length) {
+  const bubbles = await scheduleCards(env, true);
+  if (!bubbles.length) {
     return [textMsg('晚宴流程還在排，公布後小瓶子馬上送上圖卡。'), emptyCard('晚宴活動')];
   }
-  const bubbles = rows.map((r, i) => bubble('🌙 ' + (s(r['時間']) || '晚宴 ' + (i + 1)), s(r['節目']), [
-    kv('節目', r['節目']),
-    ...(s(r['負責']) ? [kv('負責', r['負責'])] : []),
-    ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
-  ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
   return [
-    textMsg('晚宴活動圖卡來了！共 ' + rows.length + ' 項，左右滑照時間看。頒獎和摸彩都在裡面，別走太遠喔！'),
-    pagedCarousel('晚宴活動', bubbles, page, (p) => 'a=dinner&p=' + p, '晚宴下一頁')
+    textMsg('晚宴活動圖卡來了！共 ' + bubbles.length + ' 張時段卡，左右滑照時間看。頒獎和摸彩都在裡面，別走太遠喔！'),
+    carouselMsg('晚宴活動', bubbles)
   ];
 }
 
@@ -632,4 +706,5 @@ export default {
     return new Response('ok', { status: 200 });
   }
 };
+
 
