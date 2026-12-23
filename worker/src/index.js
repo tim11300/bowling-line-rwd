@@ -242,50 +242,112 @@ function playerBubble(r) {
   return bubble('🎳 ' + s(r['姓名']), (s(r['分會']) || '') + (group ? '・' + group + '組' : ''), rows, btns);
 }
 
+
+// 球員名單：GST 攤位式專區名單卡（一專區一張起，每列姓名＋分會，
+// 第二行組別・球道・衣服尺寸・晚宴桌號；打名字看個人詳細圖卡）
+function rosterRow(r, alt) {
+  const group = s(r['組別']) || s(r['備註']);
+  const parts = [];
+  if (group) parts.push(group + '組');
+  if (s(r['球道'])) parts.push('第 ' + s(r['球道']) + ' 道');
+  if (s(r['衣服尺寸'])) parts.push('衣服 ' + s(r['衣服尺寸']));
+  if (s(r['桌號'])) parts.push('晚宴桌號 ' + s(r['桌號']));
+  return {
+    type: 'box', layout: 'vertical', spacing: 'none',
+    paddingAll: '8px', cornerRadius: '8px',
+    backgroundColor: alt ? CREAM : '#FFFFFF',
+    contents: [
+      {
+        type: 'text', size: 'sm', wrap: true,
+        contents: [
+          { type: 'span', text: s(r['姓名']), weight: 'bold', color: INK },
+          { type: 'span', text: s(r['分會']) ? '（' + s(r['分會']) + '）' : '', color: GRAY }
+        ]
+      },
+      { type: 'text', text: parts.join('・'), size: 'xs', color: GRAY, wrap: true }
+    ]
+  };
+}
+function zoneBubbles(rows, zone, colorStart) {
+  const sorted = [...rows].sort((a, b) =>
+    s(a['分會']).localeCompare(s(b['分會']), 'zh-Hant') ||
+    s(a['姓名']).localeCompare(s(b['姓名']), 'zh-Hant'));
+  const clubCount = new Set(sorted.map((r) => s(r['分會']))).size;
+  const pages = [];
+  for (let i = 0; i < sorted.length; i += 15) pages.push(sorted.slice(i, i + 15));
+  return pages.map((pageRows, pi) => ({
+    type: 'bubble', size: 'mega',
+    header: {
+      type: 'box', layout: 'vertical', paddingAll: '16px',
+      backgroundColor: (colorStart + pi) % 2 ? DARK_RED : RED,
+      contents: [
+        { type: 'text', text: '第 ' + zone + ' 專區', weight: 'bold', size: 'md', color: '#FFFFFF', wrap: true },
+        {
+          type: 'text', size: 'xs', color: '#FFE9A8', wrap: true,
+          text: '共 ' + sorted.length + ' 位・' + clubCount + ' 個分會' +
+            (pages.length > 1 ? '・第 ' + (pi + 1) + '/' + pages.length + ' 張' : '')
+        }
+      ]
+    },
+    body: {
+      type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px',
+      contents: [
+        ...pageRows.map((r, i) => rosterRow(r, i % 2 === 0)),
+        { type: 'text', text: '想看個人詳細圖卡，直接打名字就好 🎳', size: 'xs', color: GRAY, wrap: true }
+      ]
+    },
+    footer: {
+      type: 'box', layout: 'vertical', paddingAll: '12px',
+      contents: [postBtn('回功能選單', 'a=menu', '功能選單', false)]
+    }
+  }));
+}
+
+// Flex 一則上限 50KB、輪播上限 12 張：依實際位元組數貪婪打包成多則
+function packCarousels(altText, bubbles) {
+  const enc = new TextEncoder();
+  const msgs = [];
+  let cur = [];
+  let curBytes = 0;
+  for (const b of bubbles) {
+    const n = enc.encode(JSON.stringify(b)).length;
+    if (cur.length && (cur.length >= 12 || curBytes + n > 45000)) {
+      msgs.push(carouselMsg(altText, cur));
+      cur = []; curBytes = 0;
+    }
+    cur.push(b); curBytes += n;
+  }
+  if (cur.length) msgs.push(carouselMsg(altText, cur));
+  return msgs;
+}
+
 async function playersMenu(env) {
-  const rows = await sheetRows(env, '球道編排');
+  const rows = (await sheetRows(env, '球道編排')).filter((r) => s(r['姓名']));
   const zones = [...new Set(rows.map((r) => s(r['專區'])).filter(Boolean))]
     .sort((a, b) => Number(a) - Number(b));
-  const counts = {};
-  const clubs = {};
-  rows.forEach((r) => {
-    const z = s(r['專區']);
-    counts[z] = (counts[z] || 0) + 1;
-    (clubs[z] = clubs[z] || new Set()).add(s(r['分會']));
-  });
+  if (!zones.length) return [textMsg('球員名單還沒準備好，瓶子先站好等一下。'), emptyCard('球員名單')];
+  const msgs = [textMsg('球員名單來了！共 ' + rows.length + ' 位，依專區分卡左右滑。想看個人詳細圖卡，直接打名字就好 🎳')];
+  let colorIdx = 0;
   const bubbles = [];
-  for (let i = 0; i < zones.length; i += 3) {
-    const chunk = zones.slice(i, i + 3);
-    bubbles.push(bubble(
-      '專區 ' + chunk[0] + (chunk.length > 1 ? '–' + chunk[chunk.length - 1] : ''),
-      '先選專區，再看該專區球員圖卡',
-      chunk.map((zone) => ({
-        type: 'text', size: 'sm', color: GRAY, wrap: true,
-        text: '第 ' + zone + ' 專區：' + (counts[zone] || 0) + ' 位球員・' + (clubs[zone] ? clubs[zone].size : 0) + ' 個分會'
-      })),
-      chunk.map((zone) => postBtn('第 ' + zone + ' 專區', 'a=zone&v=' + encodeURIComponent(zone) + '&p=1', '第 ' + zone + ' 專區球員', true))
-    ));
+  for (const zone of zones) {
+    const zb = zoneBubbles(rows.filter((r) => s(r['專區']) === zone), zone, colorIdx);
+    colorIdx += zb.length;
+    bubbles.push(...zb);
   }
-  if (!bubbles.length) return [textMsg('球員名單還沒準備好，瓶子先站好等一下。'), emptyCard('球員名單')];
-  return [
-    textMsg('球員名單來了！共 ' + rows.length + ' 位，先以專區分類（共 ' + zones.length + ' 個專區）。左右滑選專區，或直接打姓名我幫你找。🎳'),
-    carouselMsg('球員名單：選專區', bubbles)
-  ];
+  return [...msgs, ...packCarousels('球員名單', bubbles)];
 }
 
 async function zoneCards(env, zone, page) {
   const norm = (x) => s(x).replace(/^0+/, '');
   const rows = (await sheetRows(env, '球道編排'))
-    .filter((r) => norm(r['專區']) === norm(zone))
-    .sort((a, b) => s(a['分會']).localeCompare(s(b['分會']), 'zh-Hant') || Number(a['球道']) - Number(b['球道']));
+    .filter((r) => s(r['姓名']) && norm(r['專區']) === norm(zone));
   if (!rows.length) {
-    return [textMsg('第 ' + zone + ' 專區目前沒有編排球員耶。點「球員名單」選其他專區看看。')];
+    return [textMsg('第 ' + zone + ' 專區目前沒有編排球員耶。點「球員名單」看其他專區。')];
   }
-  const clubCount = new Set(rows.map((r) => s(r['分會']))).size;
   return [
-    textMsg('第 ' + zone + ' 專區共 ' + rows.length + ' 位球員、' + clubCount + ' 個分會，圖卡左右滑（依分會排列）。\n' + pick(LINES.foundTail)),
-    pagedCarousel('第 ' + zone + ' 專區球員', rows.map(playerBubble), page,
-      (p) => 'a=zone&v=' + encodeURIComponent(zone) + '&p=' + p, '第' + zone + '專區下一頁')
+    textMsg('第 ' + zone + ' 專區共 ' + rows.length + ' 位，名單卡左右滑。想看個人詳細圖卡，直接打名字就好 🎳')
+  ,
+    ...packCarousels('第 ' + zone + ' 專區球員名單', zoneBubbles(rows, zone, 0))
   ];
 }
 
@@ -608,6 +670,7 @@ async function route(env, raw) {
   if (/^(你好|嗨|hi|hello|哈囉|在嗎)/i.test(text)) return [textMsg(pick(LINES.hello)), ...(await menuCards(env)).slice(1)];
   if (/謝謝|感謝|thanks/i.test(text)) return [textMsg(pick(LINES.thanks))];
   if (/加油|緊張|洗溝|全倒|strike/i.test(text)) return [textMsg(pick(LINES.cheer))];
+  if (/小瓶子|瓶子/.test(text)) return [textMsg(pick(LINES.hello)), ...(await menuCards(env)).slice(1)];
   if (/你是誰|真人|機器人/.test(text)) {
     return [textMsg('我是小瓶子，官方帳號的自動助理，不是真人喔。查球員、球道、摸彩我都很在行；需要真人協助請點「工作人員名單」。'), quickMsg()];
   }
@@ -707,4 +770,4 @@ export default {
   }
 };
 
-
+
