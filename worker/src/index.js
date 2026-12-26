@@ -683,12 +683,26 @@ function stripMentions(message) {
   return s(text.replace(/^[\s,，、:：]+/, ''));
 }
 
+
+// 中文數字轉阿拉伯數字（第七專區、球道七、第十三專區、第二十三道）
+const CN_DIGIT = { '零':0,'一':1,'二':2,'兩':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9 };
+function cnToNum(str) {
+  const t = s(str);
+  if (/^\d+$/.test(t)) return t;
+  if (t === '十') return '10';
+  const m = t.match(/^([一二兩三四五六七八九])?十([一二三四五六七八九])?$/);
+  if (m) return String((m[1] ? CN_DIGIT[m[1]] : 1) * 10 + (m[2] ? CN_DIGIT[m[2]] : 0));
+  if (t.length === 1 && t in CN_DIGIT) return String(CN_DIGIT[t]);
+  return t;
+}
+const NUM = '(\\d{1,2}|[一二兩三四五六七八九十]{1,3})';
+
 // 群組明確關鍵字：與現行路由對齊，但不含「幾點／幫忙／找人」等閒聊常用詞
 function isExplicitGroupKeyword(text) {
   if (/^(menu|選單|功能|功能選單)$/i.test(text)) return true;
-  if (/(?:球道|lane)\s*\d{1,2}/i.test(text)) return true;
-  if (/第\s*\d{1,2}\s*(?:球道|道|專區)/.test(text)) return true;
-  if (/專區\s*\d{1,2}/.test(text)) return true;
+  if (new RegExp('(?:球道|lane)\\s*' + NUM, 'i').test(text)) return true;
+  if (new RegExp('第\\s*' + NUM + '\\s*(?:球道|道|專區)').test(text)) return true;
+  if (new RegExp('專區\\s*' + NUM).test(text)) return true;
   if (/得獎|摸彩|中獎|兌獎|獎品|抽獎/.test(text)) return true;
   if (/晚宴|晚會/.test(text)) return true;
   if (/節目表|節目|流程|時間表/.test(text)) return true;
@@ -838,15 +852,15 @@ async function route(env, raw, opts = {}) {
   if (t === 'menu' || text === '選單' || text === '功能' || text === '功能選單') return menuCards(env);
 
   const laneMatch =
-    text.match(/(?:球道|lane)\s*(\d{1,2})/i) ||
-    text.match(/第\s*(\d{1,2})\s*(?:球道|道)/) ||
-    text.match(/^(\d{1,2})\s*號?球道$/);
+    text.match(new RegExp('(?:球道|lane)\\s*' + NUM, 'i')) ||
+    text.match(new RegExp('第\\s*' + NUM + '\\s*(?:球道|道)')) ||
+    text.match(new RegExp('^' + NUM + '\\s*號?球道$'));
   const zoneMatch =
-    text.match(/專區\s*(\d{1,2})/) ||
-    text.match(/第\s*(\d{1,2})\s*專區/);
-  if (zoneMatch) return zoneCards(env, zoneMatch[1], 1);
+    text.match(new RegExp('專區\\s*' + NUM)) ||
+    text.match(new RegExp('第\\s*' + NUM + '\\s*專區'));
+  if (zoneMatch) return zoneCards(env, cnToNum(zoneMatch[1]), 1);
 
-  if (laneMatch) return laneCards(env, laneMatch[1]);
+  if (laneMatch) return laneCards(env, cnToNum(laneMatch[1]));
 
   if (/得獎|摸彩|中獎|兌獎|獎品|抽獎/.test(text)) return raffleCards(env, 1);
   if (/晚宴|晚會/.test(text)) return dinnerCards(env, 1);
