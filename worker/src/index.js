@@ -2,7 +2,7 @@
  * 保齡球比賽 LINE Bot「小瓶子」— Flex 圖卡輪播版（Cloudflare Worker Webhook）
  *
  * 顯示方式：全部用 Flex Message 輪播圖卡（carousel），不跳網站。
- *   圖文選單 6 格改為「文字」動作：球員名單／贊助名單／摸彩兌獎／
+ *   圖文選單 6 格改為「文字」動作：球員名單／贊助名單／得獎名單／
  *   工作人員名單／節目表／注意事項，點下去 Bot 直接回輪播圖卡。
  *   另支援「晚宴活動／晚會」關鍵字：只顯示節目表晚會段圖卡。
  *
@@ -415,7 +415,7 @@ async function sponsorCards(env, page) {
 async function raffleCards(env, page) {
   const rows = realRows(await sheetRows(env, '摸彩兌獎'), ['獎項', '獎品', '備註']);
   if (!rows.length) {
-    return [textMsg('摸彩獎項還在準備中，先把好運存起來！公布後小瓶子馬上更新圖卡。🎁'), emptyCard('摸彩兌獎')];
+    return [textMsg('摸彩獎項還在準備中，先把好運存起來！公布後小瓶子馬上更新圖卡。🎁'), emptyCard('得獎名單')];
   }
   const won = rows.filter((r) => s(r['中獎姓名']) !== '');
   const bubbles = rows.map((r) => {
@@ -432,15 +432,15 @@ async function raffleCards(env, page) {
       },
       ...(s(r['中獎姓名']) ? [kv('中獎者', r['中獎姓名'] + (s(r['中獎編號']) ? '（' + s(r['中獎編號']) + '）' : ''))] : []),
       ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
-    ], [postBtn('重新整理摸彩', 'a=raffle&p=1', '摸彩兌獎', true)]);
+    ], [postBtn('重新整理得獎名單', 'a=raffle&p=1', '得獎名單', true)]);
   });
-  let intro = '摸彩兌獎圖卡來了！目前已開出 ' + won.length + ' / ' + rows.length + ' 個獎項，左右滑看每一獎。';
+  let intro = '得獎名單圖卡來了！目前已開出 ' + won.length + ' / ' + rows.length + ' 個獎項，左右滑看每一獎。';
   if (won.length) {
     const last = won[won.length - 1];
     intro += '\n最新開出：' + s(last['獎項']) + ' ' + s(last['獎品']) + ' → ' + s(last['中獎姓名']);
   }
   intro += '\n中獎記得帶證件找工作人員兌獎。祝你手氣比我的頭還硬！🎁';
-  return [textMsg(intro), pagedCarousel('摸彩兌獎', bubbles, page, (p) => 'a=raffle&p=' + p, '摸彩下一頁')];
+  return [textMsg(intro), pagedCarousel('得獎名單', bubbles, page, (p) => 'a=raffle&p=' + p, '得獎名單下一頁')];
 }
 
 async function staffCards(env, page) {
@@ -592,7 +592,7 @@ async function menuCards(env) {
   const bubbles = [
     item('球員名單', 'a=players', '先選專區看球員圖卡，或直接打姓名查詢。'),
     item('贊助名單', 'a=sponsors&p=1', '感謝支持比賽的贊助單位。'),
-    item('摸彩兌獎', 'a=raffle&p=1', '獎項、中獎者與兌獎狀態即時看。'),
+    item('得獎名單', 'a=raffle&p=1', '獎項、中獎者與兌獎狀態即時看。'),
     item('工作人員名單', 'a=staff&p=1', '現場需要幫忙，找他們最快。'),
     item('節目表', 'a=program&p=1', '比賽流程與時間一張卡看懂。'),
     item('晚宴活動', 'a=dinner&p=1', '頒獎、表演與摸彩，晚宴流程看這裡。'),
@@ -611,7 +611,7 @@ function quickMsg() {
     quickReply: {
       items: [
         { type: 'action', action: { type: 'message', label: '球員名單', text: '球員名單' } },
-        { type: 'action', action: { type: 'message', label: '摸彩兌獎', text: '摸彩兌獎' } },
+        { type: 'action', action: { type: 'message', label: '得獎名單', text: '得獎名單' } },
         { type: 'action', action: { type: 'message', label: '節目表', text: '節目表' } },
         { type: 'action', action: { type: 'message', label: '注意事項', text: '注意事項' } }
       ]
@@ -659,7 +659,7 @@ async function route(env, raw) {
 
   if (laneMatch) return laneCards(env, laneMatch[1]);
 
-  if (/摸彩|中獎|兌獎|獎品|抽獎/.test(text)) return raffleCards(env, 1);
+  if (/得獎|摸彩|中獎|兌獎|獎品|抽獎/.test(text)) return raffleCards(env, 1);
   if (/晚宴|晚會/.test(text)) return dinnerCards(env, 1);
   if (/節目|流程|幾點|時間表/.test(text)) return programCards(env, 1);
   if (/贊助/.test(text)) return sponsorCards(env, 1);
@@ -675,7 +675,7 @@ async function route(env, raw) {
     return [textMsg('我是小瓶子，官方帳號的自動助理，不是真人喔。查球員、球道、摸彩我都很在行；需要真人協助請點「工作人員名單」。'), quickMsg()];
   }
   if (/聖誕|麋鹿/.test(text)) return [textMsg('被你發現了！我的聖誕帽是跟聖誕老人借的，戴了好運加倍。🎅 聽說今天全倒的人會被聖誕老人多看一眼喔（未確認，但值得一試）。')];
-  if (/再見|掰掰|bye/i.test(text)) return [textMsg('掰掰，謝謝你來找小瓶子玩！🎳 比賽結束記得點「摸彩兌獎」看結果。')];
+  if (/再見|掰掰|bye/i.test(text)) return [textMsg('掰掰，謝謝你來找小瓶子玩！🎳 比賽結束記得點「得獎名單」看結果。')];
 
   if (/^[\u4e00-\u9fa5a-zA-Z]{2,5}$/.test(text) && !/[嗎呢吧？?]/.test(text) &&
       !/天氣|如何|什麼|怎麼|哪裡|何時|今天|明天/.test(text)) {
