@@ -413,34 +413,57 @@ async function sponsorCards(env, page) {
 }
 
 async function raffleCards(env, page) {
-  const rows = realRows(await sheetRows(env, '摸彩兌獎'), ['獎項', '獎品', '備註']);
+  const rows = realRows(await sheetRows(env, '得獎名單'), ['姓名', '獎項']);
   if (!rows.length) {
-    return [textMsg('摸彩獎項還在準備中，先把好運存起來！公布後小瓶子馬上更新圖卡。🎁'), emptyCard('得獎名單')];
+    return [textMsg('得獎名單還在準備中，先把好運存起來！公布後小瓶子馬上更新圖卡。🎁'), emptyCard('得獎名單')];
   }
-  const won = rows.filter((r) => s(r['中獎姓名']) !== '');
-  const bubbles = rows.map((r) => {
-    const status = s(r['兌獎狀態']) || (s(r['中獎姓名']) ? '已抽出' : '未抽出');
-    const statusColor = status === '已兌獎' ? GREEN : status === '已抽出' ? RED : GRAY;
-    return bubble('🎁 ' + s(r['獎項']), s(r['獎品']), [
-      kv('獎品', r['獎品']),
-      {
-        type: 'box', layout: 'horizontal', spacing: 'sm',
-        contents: [
-          { type: 'text', text: '狀態', size: 'sm', color: GRAY, flex: 2 },
-          { type: 'text', text: status, size: 'sm', color: statusColor, flex: 5, weight: 'bold', wrap: true }
-        ]
-      },
-      ...(s(r['中獎姓名']) ? [kv('中獎者', r['中獎姓名'] + (s(r['中獎編號']) ? '（' + s(r['中獎編號']) + '）' : ''))] : []),
-      ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
-    ], [postBtn('重新整理得獎名單', 'a=raffle&p=1', '得獎名單', true)]);
-  });
-  let intro = '得獎名單圖卡來了！目前已開出 ' + won.length + ' / ' + rows.length + ' 個獎項，左右滑看每一獎。';
-  if (won.length) {
-    const last = won[won.length - 1];
-    intro += '\n最新開出：' + s(last['獎項']) + ' ' + s(last['獎品']) + ' → ' + s(last['中獎姓名']);
-  }
-  intro += '\n中獎記得帶證件找工作人員兌獎。祝你手氣比我的頭還硬！🎁';
-  return [textMsg(intro), pagedCarousel('得獎名單', bubbles, page, (p) => 'a=raffle&p=' + p, '得獎名單下一頁')];
+  const pages = [];
+  for (let i = 0; i < rows.length; i += 15) pages.push(rows.slice(i, i + 15));
+  const bubbles = pages.map((pageRows, pi) => ({
+    type: 'bubble', size: 'mega',
+    header: {
+      type: 'box', layout: 'vertical', paddingAll: '16px',
+      backgroundColor: pi % 2 ? DARK_RED : RED,
+      contents: [
+        { type: 'text', text: '🏆 得獎名單', weight: 'bold', size: 'md', color: '#FFFFFF', wrap: true },
+        {
+          type: 'text', size: 'xs', color: '#FFE9A8', wrap: true,
+          text: '共 ' + rows.length + ' 位得獎者' +
+            (pages.length > 1 ? '・第 ' + (pi + 1) + '/' + pages.length + ' 張' : '')
+        }
+      ]
+    },
+    body: {
+      type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px',
+      contents: pageRows.map((r, i) => {
+        const parts = [];
+        if (s(r['選手編號'])) parts.push('編號 ' + s(r['選手編號']));
+        if (s(r['專區'])) parts.push('第 ' + s(r['專區']).replace(/專區$/, '') + ' 專區');
+        if (s(r['分會'])) parts.push(s(r['分會']) + '分會');
+        return {
+          type: 'box', layout: 'vertical', spacing: 'none',
+          paddingAll: '8px', cornerRadius: '8px',
+          backgroundColor: i % 2 === 0 ? CREAM : '#FFFFFF',
+          contents: [
+            {
+              type: 'text', size: 'sm', wrap: true,
+              contents: [
+                { type: 'span', text: s(r['姓名']), weight: 'bold', color: INK },
+                { type: 'span', text: s(r['獎項']) ? '　' + s(r['獎項']) : '', weight: 'bold', color: RED }
+              ]
+            },
+            ...(parts.length ? [{ type: 'text', text: parts.join('・'), size: 'xs', color: GRAY, wrap: true }] : [])
+          ]
+        };
+      })
+    },
+    footer: {
+      type: 'box', layout: 'vertical', paddingAll: '12px',
+      contents: [postBtn('重新整理得獎名單', 'a=raffle&p=1', '得獎名單', true)]
+    }
+  }));
+  const intro = '🏆 得獎名單來了！共 ' + rows.length + ' 位得獎者，圖卡左右滑。恭喜各位，我這支瓶子都被喜氣撞倒了！🎳';
+  return [textMsg(intro), ...packCarousels('得獎名單', bubbles)];
 }
 
 async function staffCards(env, page) {
