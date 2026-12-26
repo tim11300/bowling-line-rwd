@@ -890,6 +890,18 @@ async function route(env, raw, opts = {}) {
   if (/聖誕|麋鹿/.test(text)) return [textMsg('被你發現了！我的聖誕帽是跟聖誕老人借的，戴了好運加倍。🎅 聽說今天全倒的人會被聖誕老人多看一眼喔（未確認，但值得一試）。')];
   if (/再見|掰掰|bye/i.test(text)) return [textMsg('掰掰，謝謝你來找小瓶子玩！🎳 比賽結束記得點「得獎名單」看結果。')];
 
+  // 分會查詢：打分會名（可加「分會」二字）直接回該分會球員圖卡
+  if (isNameLike(text) || /分會$/.test(text)) {
+    const clubQuery = text.replace(/分會$/, '');
+    if (clubQuery.length >= 2) {
+      const all = await sheetRows(env, '球道編排');
+      const clubs = [...new Set(all.map((r) => s(r['分會'])).filter(Boolean))];
+      const exact = clubs.find((c) => c === clubQuery);
+      const partial = exact ? [exact] : clubs.filter((c) => c.includes(clubQuery));
+      if (partial.length === 1) return clubCards(env, partial[0], 1);
+    }
+  }
+
   if (isNameLike(text)) {
     const found = await playerCards(env, text);
     if (found) return found;
