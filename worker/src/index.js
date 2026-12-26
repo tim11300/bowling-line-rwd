@@ -9,13 +9,21 @@
  * 架構分工（重要）：
  *   - GitHub：只放程式（本檔、網站前端、Apps Script 程式），不放祕密
  *   - 本 Worker：真正的伺服器，接收 LINE 的 HTTPS POST、驗證簽章、回 200、回覆 Flex
- *   - Google 試算表（300a2.office@gmail.com）：資料庫，經既有 Apps Script
+ *   - Google 試算表（[試算表帳號 email 已遮蔽]）：資料庫，經既有 Apps Script
  *     GET API 讀取（白名單欄位，生日/年齡永不外送）
- *   - 祕密：LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN 只存 Worker Secrets，
+ *   - 祕密：LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN、GEMINI_API_KEY 只存 Worker Secrets，
  *     絕對不要寫進程式、wrangler 設定或 GitHub repo（公開 repo 全世界都看得到）
  *
  * 非祕密設定（wrangler.jsonc 的 vars 或 Dashboard Variables）：
  *   SHEET_API_URL、SITE_URL
+ *   GEMINI_MODEL（選填，預設見下方常數）、GEMINI_MODEL_FALLBACK（選填備援模型）
+ *   FAQ_ENABLED / FAQ_SHEET_NAME（選填；現行 Apps Script 白名單尚無 FAQ 分頁，
+ *     未補白名單與分頁前不要開啟，見 preview-notes.txt）
+ *
+ * 【預覽版 2026-12-26】群組守門 B 方案＋Gemini 兜底，未部署、待 Jimmy 預覽核准。
+ *   群組只在被 @、以「小瓶子」開頭、或打明確關鍵字（含查到球員姓名）時回答；
+ *   其他群聊／貼圖／照片靜默不回。1 對 1 維持現行查詢與自由問答入口。
+ *   回覆順序：結構化圖卡／查詢 → 試算表 FAQ（介面已備、預設關閉）→ Gemini 兜底。
  *
  * Flex 限制（已在程式內處理）：
  *   - carousel 最多 12 張 bubble → 超過自動分頁，最後一張是「下一頁」卡
@@ -34,7 +42,7 @@ const GREEN = '#1E7D46';
 
 const LINES = {
   hello: [
-    '嗨嗨，我是小瓶子！🎳 點圖文選單或下面的按鈕，我就把圖卡送上。也可以直接打球員姓名查球道喔。',
+    '在下小瓶子，江湖走跳，講究一個義字。節目、球道、晚宴桌號，有事儘管問，我替你查個明白。🎳',
     '你好你好，瓶子在此！被撞了幾百次，查資料還是很穩的。想看哪一類圖卡呢？',
     '嗨！聖誕帽戴好了，隨時上工。打球員姓名或「球道5」，圖卡馬上來。'
   ],
@@ -642,6 +650,161 @@ function quickMsg() {
   };
 }
 
+
+// ── 群組守門 B 方案＋FAQ／Gemini 兜底（預覽版新增）──────────────────
+// 模型名稱可由非祕密變數覆寫；部署前須確認該金鑰專案的可用模型與免費額度，
+// 不要假設與「志明哥百寶箱」的模型／額度相同。
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const AI_STILL_LEARNING =
+  '在下小瓶子還在學，這題一時答不上來，江湖路遠、學無止境。' +
+  '打「節目表」「球員名單」「得獎名單」「晚宴活動」等關鍵字，我立刻查個明白。🎳';
+const PRIVACY_REFUSAL =
+  '這類個人資料在下不回答，江湖規矩、守口如瓶。查球道、桌號、節目表，我都可以幫忙。🎳';
+
+const isGroupSource = (ev) => {
+  const type = ev && ev.source && ev.source.type;
+  return type === 'group' || type === 'room';
+};
+
+function isMentioned(message) {
+  const mentionees = (message && message.mention && message.mention.mentionees) || [];
+  return mentionees.some((m) => m && (m.isSelf === true || m.type === 'bot'));
+}
+
+// 移除 @提及 的文字片段，留下真正的問題（mentionees 帶 index/length）
+function stripMentions(message) {
+  let text = s(message && message.text);
+  const mentionees = ((message && message.mention && message.mention.mentionees) || [])
+    .filter((m) => m && Number.isInteger(m.index) && Number.isInteger(m.length))
+    .sort((a, b) => b.index - a.index);
+  for (const m of mentionees) {
+    text = text.slice(0, m.index) + text.slice(m.index + m.length);
+  }
+  return s(text.replace(/^[\s,，、:：]+/, ''));
+}
+
+// 群組明確關鍵字：與現行路由對齊，但不含「幾點／幫忙／找人」等閒聊常用詞
+function isExplicitGroupKeyword(text) {
+  if (/^(menu|選單|功能|功能選單)$/i.test(text)) return true;
+  if (/(?:球道|lane)\s*\d{1,2}/i.test(text)) return true;
+  if (/第\s*\d{1,2}\s*(?:球道|道|專區)/.test(text)) return true;
+  if (/專區\s*\d{1,2}/.test(text)) return true;
+  if (/得獎|摸彩|中獎|兌獎|獎品|抽獎/.test(text)) return true;
+  if (/晚宴|晚會/.test(text)) return true;
+  if (/節目表|節目|流程|時間表/.test(text)) return true;
+  if (/贊助/.test(text)) return true;
+  if (/工作人員/.test(text)) return true;
+  if (/注意事項|注意|規則|須知/.test(text)) return true;
+  if (/球員名單|球員|名單/.test(text)) return true;
+  if (/^(小瓶子|瓶子)$/.test(text)) return true;
+  return false;
+}
+
+const NAME_LIKE = /^[\u4e00-\u9fa5a-zA-Z]{2,5}$/;
+const isNameLike = (text) =>
+  NAME_LIKE.test(text) && !/[嗎呢吧？?]/.test(text) &&
+  !/天氣|如何|什麼|怎麼|哪裡|何時|今天|明天/.test(text);
+
+const isPrivacyQuery = (text) =>
+  /生日|年齡|幾歲|出生日期|出生年月/.test(text) && !/生日快樂/.test(text);
+
+// 試算表 FAQ（可插拔介面，預設關閉）：
+// 現行 Apps Script PUBLIC_FIELDS 白名單尚無 FAQ 分頁、試算表亦未建 FAQ 分頁，
+// 直接讀會出錯且拖慢兜底，故以 FAQ_ENABLED=true 為開啟開關。
+// 開啟前需：1) 試算表新增分頁（預設名 FAQ，欄位「關鍵字」「回覆」）
+//           2) Apps Script 白名單新增 'FAQ': ['關鍵字', '回覆'] 並重新部署
+// 讀不到 FAQ 時跳過往下走 Gemini，不讓機器人沒回應。
+async function faqAnswer(env, text) {
+  if (s(env.FAQ_ENABLED).toLowerCase() !== 'true') return null;
+  try {
+    const rows = realRows(await sheetRows(env, s(env.FAQ_SHEET_NAME) || 'FAQ'),
+      ['關鍵字', '回覆', '問題', '答案']);
+    let best = null;
+    for (const r of rows) {
+      const kw = s(r['關鍵字']) || s(r['問題']);
+      const ans = s(r['回覆']) || s(r['答案']);
+      if (!kw || !ans) continue;
+      if (/生日|年齡/.test(ans)) continue; // 個資永不回答，FAQ 也不例外
+      if (text.includes(kw) && (!best || kw.length > best.kw.length)) best = { kw, ans };
+    }
+    return best ? best.ans : null;
+  } catch (err) {
+    console.error('FAQ lookup skipped', (err && err.message) || err);
+    return null;
+  }
+}
+
+const GEMINI_SYSTEM_PROMPT = [
+  '你是保齡球比賽 LINE 官方帳號的自動助理「小瓶子」，不是真人。',
+  '人格用《神鵰俠侶》楊過的口吻：瀟灑不羈、重情重義、帶點俏皮江湖氣；',
+  '武俠口吻只做包裝，回答要短、清楚、繁體中文，不要長篇引用原著。',
+  '只回答保齡球活動相關問題（比賽、節目、晚宴、球道、桌號、獎項、摸彩、注意事項等）。',
+  '與活動無關的問題不要亂答，禮貌婉拒並引導打關鍵字：節目表、球員名單、得獎名單、晚宴活動、注意事項。',
+  '不知道就老實說不知道，不要編造。',
+  '時間、球道、桌號、名單等關鍵資訊以試算表查詢結果為準；你手邊沒有的具體數字不要猜，',
+  '請使用者打對應關鍵字或球員姓名查詢。',
+  '任何人的生日、年齡等個人資料永遠不回答，也不要推測。'
+].join('\n');
+
+async function geminiAnswer(env, text) {
+  if (!env.GEMINI_API_KEY) return null;
+  const models = [...new Set([
+    s(env.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL,
+    s(env.GEMINI_MODEL_FALLBACK)
+  ].filter(Boolean))];
+  let context = '';
+  try {
+    const cfg = await settings(env);
+    const facts = [cfg['活動名稱'], cfg['活動日期'], cfg['活動地點']].filter(Boolean);
+    if (facts.length) context = '\n活動基本資料（來自試算表設定）：' + facts.join('・');
+  } catch (_) { /* 設定讀不到就不用，不影響兜底 */ }
+  for (const model of models) {
+    try {
+      const res = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/' +
+          encodeURIComponent(model) + ':generateContent',
+        {
+          method: 'post',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': env.GEMINI_API_KEY // 金鑰只放 header，不放 URL
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: GEMINI_SYSTEM_PROMPT + context }] },
+            contents: [{ role: 'user', parts: [{ text }] }],
+            generationConfig: { maxOutputTokens: 500 }
+          }),
+          signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+            ? AbortSignal.timeout(15000) : undefined
+        }
+      );
+      if (!res.ok) {
+        // 額度用完（429）／模型不可用／API 失敗：記錄狀態碼（不記金鑰與回應內容），試備援模型
+        console.error('Gemini failed', model, res.status);
+        continue;
+      }
+      const data = await res.json();
+      const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
+      const answer = s(parts.map((part) => part.text || '').join(''));
+      if (!answer) continue;
+      if (/生日|年齡/.test(answer)) return PRIVACY_REFUSAL;
+      return answer.slice(0, 1500);
+    } catch (err) {
+      console.error('Gemini error', model, (err && err.message) || err);
+    }
+  }
+  return null;
+}
+
+// 結構化查詢都答不出時：FAQ → Gemini → 友善「還在學」訊息（不當機）
+async function aiFallback(env, text) {
+  const faq = await faqAnswer(env, text);
+  if (faq) return [textMsg(faq), quickMsg()];
+  const ai = await geminiAnswer(env, text);
+  if (ai) return [textMsg(ai), quickMsg()];
+  return [textMsg(AI_STILL_LEARNING), quickMsg()];
+}
+
 // ── 路由：postback（圖卡按鈕）與文字（圖文選單／打字）──────────────
 async function routePostback(env, data) {
   const q = new URLSearchParams(data || '');
@@ -665,9 +828,12 @@ async function routePostback(env, data) {
   }
 }
 
-async function route(env, raw) {
+async function route(env, raw, opts = {}) {
   const text = s(raw);
   const t = text.toLowerCase();
+  // opts.allowAi：1 對 1 或群組被 @／以「小瓶子」開頭時才走 FAQ／Gemini 兜底
+  // opts.silentIfNotFound：群組未被 @ 時，姓名查不到就靜默（回傳 null）
+  if (isPrivacyQuery(text)) return [textMsg(PRIVACY_REFUSAL), quickMsg()];
 
   if (t === 'menu' || text === '選單' || text === '功能' || text === '功能選單') return menuCards(env);
 
@@ -700,13 +866,15 @@ async function route(env, raw) {
   if (/聖誕|麋鹿/.test(text)) return [textMsg('被你發現了！我的聖誕帽是跟聖誕老人借的，戴了好運加倍。🎅 聽說今天全倒的人會被聖誕老人多看一眼喔（未確認，但值得一試）。')];
   if (/再見|掰掰|bye/i.test(text)) return [textMsg('掰掰，謝謝你來找小瓶子玩！🎳 比賽結束記得點「得獎名單」看結果。')];
 
-  if (/^[\u4e00-\u9fa5a-zA-Z]{2,5}$/.test(text) && !/[嗎呢吧？?]/.test(text) &&
-      !/天氣|如何|什麼|怎麼|哪裡|何時|今天|明天/.test(text)) {
+  if (isNameLike(text)) {
     const found = await playerCards(env, text);
     if (found) return found;
+    if (opts.silentIfNotFound) return null; // 群組閒聊剛好 2–5 個字，不洗版
+    if (opts.allowAi) return aiFallback(env, text);
     return [textMsg(pick(LINES.notFound)), quickMsg()];
   }
 
+  if (opts.allowAi) return aiFallback(env, text);
   return [textMsg(pick(LINES.fallback)), quickMsg()];
 }
 
@@ -739,10 +907,33 @@ async function handleEvent(env, ev) {
       return;
     }
     if (ev.type === 'message' && ev.message && ev.message.type === 'text') {
-      await reply(env, ev.replyToken, await route(env, ev.message.text || ''));
+      const group = isGroupSource(ev);
+      const mentioned = isMentioned(ev.message);
+      let text = stripMentions(ev.message);
+      let prefixed = false;
+      if (/^小瓶子/.test(text)) {
+        prefixed = true;
+        text = s(text.replace(/^小瓶子[\s,，、:：]*/, ''));
+      }
+      if (group && !mentioned && !prefixed && isPrivacyQuery(text)) return;
+      if (group && !mentioned && !prefixed &&
+          !isExplicitGroupKeyword(text) && !isNameLike(text)) {
+        return; // 群組守門 B 方案：沒 @、沒關鍵字的閒聊靜默不回，避免洗版
+      }
+      if (!text) { // 只 @ 或只打「小瓶子」：招呼＋功能選單
+        await reply(env, ev.replyToken,
+          [textMsg(LINES.hello[0]), ...(await menuCards(env)).slice(1)]);
+        return;
+      }
+      const messages = await route(env, text, {
+        allowAi: !group || mentioned || prefixed,
+        silentIfNotFound: group && !mentioned && !prefixed
+      });
+      if (messages) await reply(env, ev.replyToken, messages);
       return;
     }
     if (ev.type === 'message') {
+      if (isGroupSource(ev)) return; // 群組貼圖／照片靜默不回
       await reply(env, ev.replyToken, [textMsg('瓶子只看得懂文字訊息喔，打字給我就可以！想查球員就打姓名，想看摸彩就打「摸彩」。'), quickMsg()]);
     }
   } catch (err) {
