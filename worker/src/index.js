@@ -711,6 +711,7 @@ function isExplicitGroupKeyword(text) {
   if (new RegExp('(?:球道|lane)\\s*' + NUM, 'i').test(text)) return true;
   if (new RegExp('第\\s*' + NUM + '\\s*(?:球道|道|專區)').test(text)) return true;
   if (new RegExp('專區\\s*' + NUM).test(text)) return true;
+  if (new RegExp('^' + NUM + '\\s*專區').test(text)) return true;
   if (/得獎|摸彩|中獎|兌獎|獎品|抽獎/.test(text)) return true;
   if (/晚宴|晚會/.test(text)) return true;
   if (/節目表|節目|流程|時間表/.test(text)) return true;
@@ -865,7 +866,8 @@ async function route(env, raw, opts = {}) {
     text.match(new RegExp('^' + NUM + '\\s*號?球道$'));
   const zoneMatch =
     text.match(new RegExp('專區\\s*' + NUM)) ||
-    text.match(new RegExp('第\\s*' + NUM + '\\s*專區'));
+    text.match(new RegExp('第\\s*' + NUM + '\\s*專區')) ||
+    text.match(new RegExp('^' + NUM + '\\s*專區'));
   if (zoneMatch) return zoneCards(env, cnToNum(zoneMatch[1]), 1);
 
   if (laneMatch) return laneCards(env, cnToNum(laneMatch[1]));
