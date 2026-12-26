@@ -168,8 +168,16 @@ const cache = new Map();
 const CACHE_TTL = 5 * 60_000;
 let bgCtx = null;
 const refreshing = new Set();
+const inflight = new Map();
 
 async function fetchSheetRows(env, sheet) {
+  if (inflight.has(sheet)) return inflight.get(sheet);
+  const job = fetchSheetRowsOnce(env, sheet).finally(() => inflight.delete(sheet));
+  inflight.set(sheet, job);
+  return job;
+}
+
+async function fetchSheetRowsOnce(env, sheet) {
   const url = env.SHEET_API_URL + '?sheet=' + encodeURIComponent(sheet);
   const res = await fetch(url);
   if (!res.ok) throw new Error('sheet api ' + res.status);
@@ -768,7 +776,7 @@ async function geminiAnswer(env, text) {
   ].filter(Boolean))];
   let context = '';
   try {
-    const cfg = await settings(env);
+    const cfg = cache.has('設定') ? await settings(env) : {};
     const facts = [cfg['活動名稱'], cfg['活動日期'], cfg['活動地點']].filter(Boolean);
     if (facts.length) context = '\n活動基本資料（來自試算表設定）：' + facts.join('・');
   } catch (_) { /* 設定讀不到就不用，不影響兜底 */ }
@@ -786,10 +794,10 @@ async function geminiAnswer(env, text) {
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: GEMINI_SYSTEM_PROMPT + context }] },
             contents: [{ role: 'user', parts: [{ text }] }],
-            generationConfig: { maxOutputTokens: 500 }
+            generationConfig: { maxOutputTokens: 300 }
           }),
           signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout
-            ? AbortSignal.timeout(15000) : undefined
+            ? AbortSignal.timeout(8000) : undefined
         }
       );
       if (!res.ok) {
