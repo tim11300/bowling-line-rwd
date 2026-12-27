@@ -1003,6 +1003,34 @@ async function route(env, raw, opts = {}) {
       return [textMsg('找到了！🤝 ' + text + ' 是本次比賽的贊助者，感謝大力支持！'), carouselMsg('贊助查詢：' + text, bubbles)];
     }
   }
+
+  // 工作人員查詢：打工作人員姓名回職務圖卡
+  if (isNameLike(text)) {
+    const staff = realRows(await sheetRows(env, '工作人員'), ['姓名']);
+    const hits = staff.filter((r) => s(r['姓名']) === text);
+    if (hits.length) {
+      const bubbles = hits.map((r) => bubble('🧑‍🤝‍🧑 ' + s(r['姓名']), s(r['職務']) || '工作人員', [
+        kv('職務', r['職務']),
+        ...(s(r['備註']) ? [kv('工作內容', r['備註'])] : [])
+      ], [postBtn('看全部工作人員', 'a=staff&p=1', '工作人員名單', true)]));
+      return [textMsg('找到了！🧑‍🤝‍🧑 ' + text + ' 是本次比賽的工作人員。'), carouselMsg('工作人員查詢：' + text, bubbles)];
+    }
+  }
+
+  // 得獎者查詢：打得獎者姓名回得獎圖卡
+  if (isNameLike(text)) {
+    const winners = realRows(await sheetRows(env, '得獎名單'), ['姓名']);
+    const hits = winners.filter((r) => s(r['姓名']) === text);
+    if (hits.length) {
+      const bubbles = hits.map((r) => bubble('🏆 ' + s(r['姓名']), s(r['獎項']) || '得獎名單', [
+        kv('獎項', r['獎項']),
+        ...(s(r['選手編號']) ? [kv('選手編號', r['選手編號'])] : []),
+        ...(s(r['專區']) ? [kv('專區', '第 ' + s(r['專區']).replace(/專區$/, '') + ' 專區')] : []),
+        ...(s(r['分會']) ? [kv('分會', r['分會'])] : [])
+      ], [postBtn('看全部得獎名單', 'a=raffle&p=1', '得獎名單', true)]));
+      return [textMsg('找到了！🏆 恭喜 ' + text + ' 得獎！'), carouselMsg('得獎查詢：' + text, bubbles)];
+    }
+  }
     if (opts.silentIfNotFound) return null; // 群組閒聊剛好 2–5 個字，不洗版
     if (opts.allowAi) return aiFallback(env, text);
     return [textMsg(pick(LINES.notFound)), quickMsg()];
