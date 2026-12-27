@@ -381,11 +381,39 @@ async function laneCards(env, lane) {
 
 async function clubCards(env, club, page) {
   const rows = (await sheetRows(env, '球道編排')).filter((r) => s(r['分會']) === club);
-  if (!rows.length) return [textMsg('找不到「' + club + '」分會的球員耶，點「球員名單」選球道看看。')];
+  if (!rows.length) return [textMsg('找不到「' + club + '」分會的球員耶，點「球員名單」選專區看看。')];
+  const sorted = [...rows].sort((a, b) => s(a['姓名']).localeCompare(s(b['姓名']), 'zh-Hant'));
+  const pages = [];
+  for (let i = 0; i < sorted.length; i += 15) pages.push(sorted.slice(i, i + 15));
+  const bubbles = pages.map((pageRows, pi) => ({
+    type: 'bubble', size: 'mega',
+    header: {
+      type: 'box', layout: 'vertical', paddingAll: '16px',
+      backgroundColor: pi % 2 ? DARK_RED : RED,
+      contents: [
+        { type: 'text', text: club + '分會', weight: 'bold', size: 'md', color: '#FFFFFF', wrap: true },
+        {
+          type: 'text', size: 'xs', color: '#FFE9A8', wrap: true,
+          text: '共 ' + sorted.length + ' 位球員' +
+            (pages.length > 1 ? '・第 ' + (pi + 1) + '/' + pages.length + ' 張' : '')
+        }
+      ]
+    },
+    body: {
+      type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px',
+      contents: [
+        ...pageRows.map((r, i) => rosterRow(r, i % 2 === 0)),
+        { type: 'text', text: '想看個人詳細圖卡，直接打名字就好 🎳', size: 'xs', color: GRAY, wrap: true }
+      ]
+    },
+    footer: {
+      type: 'box', layout: 'vertical', paddingAll: '12px',
+      contents: [postBtn('回功能選單', 'a=menu', '功能選單', false)]
+    }
+  }));
   return [
-    textMsg(club + '分會共 ' + rows.length + ' 位球員，圖卡左右滑。🎳'),
-    pagedCarousel(club + '分會球員', rows.map(playerBubble), page,
-      (p) => 'a=club&v=' + encodeURIComponent(club) + '&p=' + p, club + '下一頁')
+    textMsg(club + '分會共 ' + sorted.length + ' 位球員，名單卡左右滑。想看個人詳細圖卡，直接打名字就好 🎳'),
+    ...packCarousels(club + '分會球員', bubbles)
   ];
 }
 
