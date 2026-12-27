@@ -418,13 +418,48 @@ async function sponsorCards(env, page) {
   if (!rows.length) {
     return [textMsg('贊助名單還在整理中，公布後小瓶子馬上送上圖卡。謝謝每一位支持比賽的朋友！'), emptyCard('贊助名單')];
   }
-  const bubbles = rows.map((r) => bubble('🤝 ' + s(r['贊助單位']), '贊助名單', [
-    kv('贊助項目', r['贊助項目']),
-    ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
-  ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
+  const pages = [];
+  for (let i = 0; i < rows.length; i += 15) pages.push(rows.slice(i, i + 15));
+  const bubbles = pages.map((pageRows, pi) => ({
+    type: 'bubble', size: 'mega',
+    header: {
+      type: 'box', layout: 'vertical', paddingAll: '16px',
+      backgroundColor: pi % 2 ? DARK_RED : RED,
+      contents: [
+        { type: 'text', text: '🤝 贊助名單', weight: 'bold', size: 'md', color: '#FFFFFF', wrap: true },
+        {
+          type: 'text', size: 'xs', color: '#FFE9A8', wrap: true,
+          text: '共 ' + rows.length + ' 筆贊助' +
+            (pages.length > 1 ? '・第 ' + (pi + 1) + '/' + pages.length + ' 張' : '')
+        }
+      ]
+    },
+    body: {
+      type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px',
+      contents: pageRows.map((r, i) => ({
+        type: 'box', layout: 'vertical', spacing: 'none',
+        paddingAll: '8px', cornerRadius: '8px',
+        backgroundColor: i % 2 === 0 ? CREAM : '#FFFFFF',
+        contents: [
+          {
+            type: 'text', size: 'sm', wrap: true,
+            contents: [
+              { type: 'span', text: s(r['贊助單位']), weight: 'bold', color: INK },
+              { type: 'span', text: s(r['贊助項目']) ? '　' + s(r['贊助項目']) : '', weight: 'bold', color: RED }
+            ]
+          },
+          ...(s(r['備註']) ? [{ type: 'text', text: s(r['備註']), size: 'xs', color: GRAY, wrap: true }] : [])
+        ]
+      }))
+    },
+    footer: {
+      type: 'box', layout: 'vertical', paddingAll: '12px',
+      contents: [postBtn('回功能選單', 'a=menu', '功能選單', false)]
+    }
+  }));
   return [
-    textMsg('感謝贊助單位大力支持！共 ' + rows.length + ' 個單位，圖卡左右滑。沒有他們，我這支瓶子可能還在倉庫裡睡覺。'),
-    pagedCarousel('贊助名單', bubbles, page, (p) => 'a=sponsors&p=' + p, '贊助名單下一頁')
+    textMsg('感謝贊助大力支持！共 ' + rows.length + ' 筆，圖卡左右滑。沒有他們，我這支瓶子可能還在倉庫裡睡覺。🤝'),
+    ...packCarousels('贊助名單', bubbles)
   ];
 }
 
