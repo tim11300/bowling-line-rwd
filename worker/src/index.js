@@ -947,9 +947,9 @@ async function handleEvent(env, ev) {
       const mentioned = isMentioned(ev.message);
       let text = stripMentions(ev.message);
       let prefixed = false;
-      if (/^小瓶子/.test(text)) {
+      if (/^[@＠]?小瓶子/.test(text)) {
         prefixed = true;
-        text = s(text.replace(/^小瓶子[\s,，、:：]*/, ''));
+        text = s(text.replace(/^[@＠]?小瓶子[\s,，、:：]*/, ''));
       }
       if (group && !mentioned && !prefixed) {
         return; // 群組守門：只有 @ 小瓶子或以「小瓶子」開頭才回應，其餘一律靜默
