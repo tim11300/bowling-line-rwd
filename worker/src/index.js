@@ -550,14 +550,48 @@ async function staffCards(env, page) {
   if (!rows.length) {
     return [textMsg('工作人員名單還在整理中。現場有問題，找戴工作人員證的夥伴最快！'), emptyCard('工作人員名單')];
   }
-  const bubbles = rows.map((r) => bubble('🧑‍🤝‍🧑 ' + s(r['姓名']), s(r['職務']) || '工作人員', [
-    kv('職務', r['職務']),
-    ...(s(r['分會']) ? [kv('分會', r['分會'])] : []),
-    ...(s(r['備註']) ? [kv('備註', r['備註'])] : [])
-  ], [postBtn('回功能選單', 'a=menu', '功能選單', false)]));
+  const pages = [];
+  for (let i = 0; i < rows.length; i += 15) pages.push(rows.slice(i, i + 15));
+  const bubbles = pages.map((pageRows, pi) => ({
+    type: 'bubble', size: 'mega',
+    header: {
+      type: 'box', layout: 'vertical', paddingAll: '16px',
+      backgroundColor: pi % 2 ? DARK_RED : RED,
+      contents: [
+        { type: 'text', text: '🧑‍🤝‍🧑 工作人員名單', weight: 'bold', size: 'md', color: '#FFFFFF', wrap: true },
+        {
+          type: 'text', size: 'xs', color: '#FFE9A8', wrap: true,
+          text: '共 ' + rows.length + ' 位' +
+            (pages.length > 1 ? '・第 ' + (pi + 1) + '/' + pages.length + ' 張' : '')
+        }
+      ]
+    },
+    body: {
+      type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px',
+      contents: pageRows.map((r, i) => ({
+        type: 'box', layout: 'vertical', spacing: 'none',
+        paddingAll: '8px', cornerRadius: '8px',
+        backgroundColor: i % 2 === 0 ? CREAM : '#FFFFFF',
+        contents: [
+          {
+            type: 'text', size: 'sm', wrap: true,
+            contents: [
+              { type: 'span', text: s(r['姓名']), weight: 'bold', color: INK },
+              { type: 'span', text: s(r['職務']) ? '　' + s(r['職務']) : '', weight: 'bold', color: RED }
+            ]
+          },
+          ...(s(r['備註']) ? [{ type: 'text', text: s(r['備註']), size: 'xs', color: GRAY, wrap: true }] : [])
+        ]
+      }))
+    },
+    footer: {
+      type: 'box', layout: 'vertical', paddingAll: '12px',
+      contents: [postBtn('回功能選單', 'a=menu', '功能選單', false)]
+    }
+  }));
   return [
-    textMsg('工作人員圖卡來了！共 ' + rows.length + ' 位，左右滑。現場找他們最快，我只能在手機裡被撞倒啦。'),
-    pagedCarousel('工作人員名單', bubbles, page, (p) => 'a=staff&p=' + p, '工作人員下一頁')
+    textMsg('工作人員名單來了！共 ' + rows.length + ' 位，名單卡左右滑。現場找他們最快，我只能在手機裡被撞倒啦。'),
+    ...packCarousels('工作人員名單', bubbles)
   ];
 }
 
