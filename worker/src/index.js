@@ -925,6 +925,19 @@ async function route(env, raw, opts = {}) {
   if (/聖誕|麋鹿/.test(text)) return [textMsg('被你發現了！我的聖誕帽是跟聖誕老人借的，戴了好運加倍。🎅 聽說今天全倒的人會被聖誕老人多看一眼喔（未確認，但值得一試）。')];
   if (/再見|掰掰|bye/i.test(text)) return [textMsg('掰掰，謝謝你來找小瓶子玩！🎳 比賽結束記得點「得獎名單」看結果。')];
 
+  // 贊助者查詢：打贊助者姓名回贊助圖卡（例如財務長徐由豈不是球員）
+  if (isNameLike(text)) {
+    const sponsors = realRows(await sheetRows(env, '贊助名單'), ['贊助單位']);
+    const hits = sponsors.filter((r) => s(r['贊助單位']).includes(text));
+    if (hits.length) {
+      const bubbles = hits.map((r) => bubble('🤝 ' + s(r['贊助單位']), '贊助名單', [
+        kv('贊助項目', r['贊助項目']),
+        ...(s(r['備註']) ? [kv('頭銜', r['備註'])] : [])
+      ], [postBtn('看全部贊助名單', 'a=sponsors&p=1', '贊助名單', true)]));
+      return [textMsg('找到了！🤝 ' + text + ' 是本次比賽的贊助者，感謝大力支持！'), carouselMsg('贊助查詢：' + text, bubbles)];
+    }
+  }
+
   // 分會查詢：打分會名（可加「分會」二字）直接回該分會球員圖卡
   if (isNameLike(text) || /分會$/.test(text)) {
     const clubQuery = text.replace(/分會$/, '');
