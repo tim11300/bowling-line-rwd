@@ -1049,8 +1049,10 @@ async function handleEvent(env, ev) {
         prefixed = true;
         text = s(text.replace(/^[@＠]?小瓶子[\s,，、:：]*/, ''));
       }
-      if (group && !mentioned && !prefixed) {
-        return; // 群組守門：只有 @ 小瓶子或以「小瓶子」開頭才回應，其餘一律靜默
+      if (group && !mentioned && !prefixed && isPrivacyQuery(text)) return;
+      if (group && !mentioned && !prefixed &&
+          !isExplicitGroupKeyword(text) && !isNameLike(text)) {
+        return; // 群組守門 B 方案：@／小瓶子開頭／明確關鍵字／查得到姓名才回，閒聊靜默
       }
       if (!text) { // 只 @ 或只打「小瓶子」：招呼＋功能選單
         await reply(env, ev.replyToken,
