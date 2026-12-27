@@ -707,18 +707,7 @@ async function menuCards(env) {
 }
 
 function quickMsg() {
-  return {
-    type: 'text',
-    text: '也可以直接點下面的功能：',
-    quickReply: {
-      items: [
-        { type: 'action', action: { type: 'message', label: '球員名單', text: '球員名單' } },
-        { type: 'action', action: { type: 'message', label: '得獎名單', text: '得獎名單' } },
-        { type: 'action', action: { type: 'message', label: '節目表', text: '節目表' } },
-        { type: 'action', action: { type: 'message', label: '注意事項', text: '注意事項' } }
-      ]
-    }
-  };
+  return textMsg('想查資料就 @ 小瓶子打關鍵字：節目表、球員名單、得獎名單、晚宴活動、注意事項，或直接打球員姓名。');
 }
 
 
