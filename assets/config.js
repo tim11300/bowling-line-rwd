@@ -16,7 +16,7 @@ window.BOWLING_CONFIG = {
   SHEETS: {
     players: '球道編排',
     sponsors: '贊助名單',
-    raffle: '摸彩兌獎',
+    raffle: '得獎名單',
     staff: '工作人員',
     program: '節目表',
     notice: '注意事項',
@@ -29,7 +29,7 @@ window.BOWLING_CONFIG = {
   // 是否在球員卡片顯示衣服尺寸（false = 隱藏）
   SHOW_CLOTHES_SIZE: true,
 
-  // 摸彩頁自動重新整理秒數（0 = 不自動）
+  // 得獎名單頁自動重新整理秒數（0 = 不自動）
   RAFFLE_AUTO_REFRESH_SEC: 60,
 
   // 資料快取秒數（避免每次切換分頁都重抓試算表）

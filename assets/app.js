@@ -9,7 +9,7 @@
   var demoReason = '';
 
   var VIEWS = {
-    home: '首頁', players: '球員名單', sponsors: '贊助名單', raffle: '摸彩兌獎',
+    home: '首頁', players: '球員名單', sponsors: '贊助名單', raffle: '得獎名單',
     staff: '工作人員名單', program: '節目表', notice: '注意事項'
   };
 
@@ -186,7 +186,7 @@
     var tiles = [
       ['players', '🎳', '球員名單', '查球道、專區與桌號'],
       ['sponsors', '⭐', '贊助名單', '感謝贊助單位'],
-      ['raffle', '🎁', '摸彩兌獎', '中獎名單與兌獎狀態'],
+      ['raffle', '🏆', '得獎名單', '得獎名單即時更新'],
       ['staff', '🎅', '工作人員名單', '活動工作人員'],
       ['program', '🎵', '節目表', '活動流程與時間'],
       ['notice', '🔔', '注意事項', '報到與活動提醒']
@@ -325,16 +325,16 @@
   }
 
   function renderRaffle(rows) {
-    var list = pick(rows, ['獎項', '獎品', '中獎姓名', '中獎編號', '兌獎狀態', '備註']);
+    var list = pick(rows, ['選手編號', '專區', '分會', '姓名', '獎項']);
     var body = list.length ? '<div class="cards">' + list.map(function (r) {
-      var winner = r['中獎姓名'] || r['中獎編號'];
-      return '<article class="card"><h3>🎁 ' + esc(r['獎項'] || '獎項') + '</h3>' +
-        (r['獎品'] ? '<p>獎品：' + esc(r['獎品']) + '</p>' : '') +
-        (winner ? '<p class="winner">中獎：' + esc(winner) + '</p>' : '<p class="muted">尚未抽出</p>') +
-        '<p><span class="status ' + statusClass(r['兌獎狀態'] || '') + '">' + esc(r['兌獎狀態'] || '未抽出') + '</span></p>' +
-        (r['備註'] ? '<p class="muted">' + esc(r['備註']) + '</p>' : '') + '</article>';
-    }).join('') + '</div>' : '<div class="empty">摸彩獎項尚未公布。</div>';
-    app.innerHTML = panel('摸彩兌獎', '中獎名單即時更新，兌獎請出示摸彩券正券',
+      var meta = [r['選手編號'] ? '編號 ' + r['選手編號'] : '',
+        r['專區'] ? '第 ' + String(r['專區']).replace(/專區$/, '') + ' 專區' : '',
+        r['分會'] || ''].filter(Boolean).join('・');
+      return '<article class="card"><h3>🏆 ' + esc(r['姓名'] || '') + '</h3>' +
+        (r['獎項'] ? '<p class="winner">' + esc(r['獎項']) + '</p>' : '') +
+        (meta ? '<p class="muted">' + esc(meta) + '</p>' : '') + '</article>';
+    }).join('') + '</div>' : '<div class="empty">得獎名單尚未公布。</div>';
+    app.innerHTML = panel('得獎名單', '得獎名單即時更新',
       '<div class="result-meta"><span id="raffle-note"></span>' +
       '<button class="btn" id="raffle-refresh" type="button">重新整理</button></div>' + body);
     document.getElementById('raffle-refresh').addEventListener('click', function () { render(true); });
